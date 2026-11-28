@@ -29,26 +29,32 @@ flat, not verified, a journal row or intent lost, no pool), 2 refused to start (
 
 Every ported file starts with `# Ported from trading-lab-research@96b66c09 <path>; changes: ...`.
 
-## Interfaces (what this engine assumes of the others)
+## Interfaces
 
-- **execution intent server**: POST `/v1/intents` on `/data/intents/gap_hunter.sock` (answer `status` accepted, duplicate
-  or refused with `codes`) and POST `/v1/heartbeat` each poll. Idempotent on `intent_id`. Persisted in `intents.jsonl`
-  before posting; an unanswered intent is posted again byte for byte while its own `ttl_s` lasts.
-- **state read** (OPEN): execution has no read route for engines. The engine reads its `snapshot` entry and its
-  `order_event`s through quantdesk-api (`/snapshot/gap_hunter`, `/orders`); api GETs are signed (`GET /path?query`) and
-  the signing is not built here yet. Until it is, the read fails closed (`ok=False`: entries off, no position is
-  assumed closed).
-- **market-data** (`docs/api.md` there): `/quote/{symbol}` (only `usable: true` is a quote), `/bars?symbol=`,
-  `/halt/{symbol}`, `/calendar`, `/health`. The pool build also needs a listed-stock universe, shares outstanding and
-  headlines, which market-data does not serve; their paths are optional config and the build refuses without them.
+- **execution** (`docs/engine-api.md` there), `http://execution:8000`, every request HMAC-signed with core's signer: the
+  key is `/run/secrets/qd_publish_key`, the key id is `services.execution.key_id` (a POST signs its body, a GET the
+  request line). `POST /v1/intents` (202 accepted, 200 duplicate, 409/422/400 refused with codes, 401 retried later at a
+  new second), `POST /v1/heartbeat` (every 5 s from a thread; 30 s of silence is kill 1), `GET /v1/state/gap_hunter` and
+  `GET /v1/intents/{id}` for positions, fills and the "protected at broker" flag. Execution is all the engine needs to
+  trade; quantdesk-api is not read. An intent is persisted in `intents.jsonl` before it is posted; an unanswered one is
+  posted again byte for byte while its own `ttl_s` lasts.
+- **withdrawing an entry**: a `kind: cancel` intent naming `target_intent_id`; the entry's short `ttl_s` stays as the
+  backstop.
+- **market-data** (`docs/api.md` there): `/quote/{symbol}` (only `usable: true` is a quote), `/bars?symbols=` (answer must
+  carry `x-qd-feed: sip`), `/halt/{symbol}`, `/calendar`, `/health`; the pool build also uses `/assets`, `/corporate_actions`
+  and `/news` (headlines are classified and dropped, never logged or stored).
+- **shares outstanding** are the owner's: `/data/gap_hunter/shares_outstanding.json`, `{"SYMBOL": shares, ...}`
+  (point-in-time figures from the owner's source, refreshed as they like). A name missing from it has an unknown float and
+  fails the selection's hard filter; an absent or unreadable file stops the pool build (no entry that day).
+- **catalyst phrases**: the owner's runtime file `paths.catalyst_rules` (restricted; never committed).
 - **pages** go through core's alert relay (`QD_ALERT_RELAY_URL`).
 
 ## Decisions, replays and sizing
 
 `qty` in an intent is a proposal sized from the engine's budget book (`budget_usd`); the gateway sizes on the real
 account and `risk.max_loss_usd` (quantity times limit minus stop) is binding. `decision_record: QD-DEC-nnnn` in the
-config is the owner's flag that the authorising record is accepted; empty means no entry. Orders are never cancelled
-by the engine: an entry lives one minute (`ttl_s`) and a withdrawn entry is simply not sent again.
+config is the owner's flag that the authorising record is accepted; empty means no entry. An entry
+lives one minute (`ttl_s`) and is carried on by new short intents while the order is wanted; withdrawing it sends a cancel intent.
 
 `quantdesk_gap_hunter.decider:factory` is the golden-replay decider (`docs/replay-plan.md`). Quote rule: the decision
 for minute M is taken at M plus 5 s with the newest quote at or before that time.

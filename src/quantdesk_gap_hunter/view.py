@@ -167,3 +167,47 @@ def build(
         latches=latches,
         ok=snapshot_engine is not None,
     )
+
+
+_EXEC_LEG: Final = {
+    "filled": FILLED, "canceled": CANCELLED, "expired": CANCELLED, "absent": CANCELLED,
+    "rejected": REJECTED, "refused": REJECTED, "unknown": UNRESOLVED, "pending_unresolved": UNRESOLVED,
+}  # fmt: skip
+
+
+def build_exec(state: Mapping[str, Any] | None, intents: Iterable[Mapping[str, Any]], as_of: dt.datetime) -> EngineView:
+    """The view from execution's `GET /v1/state/{engine}` and the `GET /v1/intents/{id}` documents of this engine's
+    own intents. A missing state is `ok=False`. Leg states are execution's outbox states (docs/state-machine.md)."""
+    if not isinstance(state, Mapping):
+        return EngineView(as_of=as_of, ok=False)
+    positions: dict[str, PositionView] = {}
+    for p in state.get("positions", []):
+        if p.get("asset_class") != "stock":
+            continue
+        avg = p.get("avg_price")
+        positions[str(p["symbol"])] = PositionView(
+            str(p["symbol"]), float(p["qty"]), None if avg is None else float(avg), bool(p.get("protected_at_broker"))
+        )
+    orders: dict[tuple[str, str], OrderView] = {}
+    for doc in intents:
+        iid = str(doc["intent_id"])
+        for leg in doc.get("legs", []):
+            m = _LEG.search(str(leg.get("client_order_id") or ""))
+            letter = m.group(1) if m else ""
+            px = leg.get("avg_price")
+            orders[(iid, letter)] = OrderView(
+                iid, letter, _EXEC_LEG.get(str(leg.get("state")), WORKING), float(leg.get("filled_qty") or 0.0),
+                float(px) if isinstance(px, int | float) and px > 0 else None, str(leg.get("state")), None,
+            )  # fmt: skip
+    kill = state.get("kill_state")
+    kill_state = 1 if state.get("kill_unreadable") else (int(kill) if isinstance(kill, int) else 0)
+    return EngineView(
+        as_of=as_of,
+        positions=positions,
+        orders=orders,
+        working_ids=frozenset(),
+        kill_state=kill_state,
+        armed=bool(state.get("armed", False)),
+        latches=tuple(str(x) for x in state.get("disarmed_codes", [])),
+        ok=True,
+    )

@@ -11,16 +11,20 @@ a fresh timestamp (a rebuilt entry is a second order).
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 import httpx
+from pydantic import SecretStr
 from quantdesk_core import contracts, ids
 from quantdesk_core.clock import to_utc_iso
 from quantdesk_core.ledger import CHAIN_KEY, LedgerWriteError, append, read
+from quantdesk_core.publish import signed_headers
 
 ACCEPTED: Final = "accepted"
 REFUSED: Final = "refused"
@@ -47,6 +51,7 @@ class Draft:
     decision_price: float
     decision_ts: dt.datetime  # the bar or poll time the decision was made for; never the wall clock
     reason_code: str  # [A-Z0-9_]{2,32}
+    target_intent_id: str | None = None  # kind cancel only: the intent whose working orders are cancelled
     plan_id: str = ""  # the engine's own bookkeeping: not part of the document
     role: str = ""  # entry | stop | partial | exit
 
@@ -66,17 +71,6 @@ def build(draft: Draft, engine: str, account_ref: str, session: dt.date, created
         "occ": None,
         "side": draft.side,
         "kind": draft.kind,
-        "order": {
-            "type": draft.order_type,
-            "limit_price": _px(draft.limit_price),
-            "stop_price": _px(draft.stop_price),
-            "tif": draft.tif,
-            "ttl_s": draft.ttl_s,
-        },
-        "qty": int(draft.qty),
-        "protection": None
-        if draft.protection is None
-        else {"stop_price": _px(draft.protection[0]), "stop_limit_price": _px(draft.protection[1])},
         "risk": {
             "max_loss_usd": round(float(draft.max_loss_usd), 2),
             "decision_price": _px(draft.decision_price, 4),
@@ -85,6 +79,22 @@ def build(draft: Draft, engine: str, account_ref: str, session: dt.date, created
         "reason_code": draft.reason_code,
         "created_at": to_utc_iso(created_at),
     }
+    if draft.kind == "cancel":
+        doc["target_intent_id"] = draft.target_intent_id
+    else:
+        doc["order"] = {
+            "type": draft.order_type,
+            "limit_price": _px(draft.limit_price),
+            "stop_price": _px(draft.stop_price),
+            "tif": draft.tif,
+            "ttl_s": draft.ttl_s,
+        }
+        doc["qty"] = int(draft.qty)
+        doc["protection"] = (
+            None
+            if draft.protection is None
+            else {"stop_price": _px(draft.protection[0]), "stop_limit_price": _px(draft.protection[1])}
+        )
     doc["intent_id"] = ids.intent_id(engine, session, ids.canonical_json(ids.intent_terms(doc)))
     contracts.validate("intent", doc)
     return doc
@@ -105,55 +115,66 @@ class Ack:
         return self.outcome in (ACCEPTED, DUPLICATE)
 
 
-class IntentClient:
-    """POST /v1/intents on execution's per-engine unix socket (the socket is the engine's identity; the engine holds
-    no credential). A refusal is a 200 with `status: refused` and codes; a 4xx means the request itself was
-    malformed. Redirects are refused; a timeout is `unknown`, never a refusal."""
+class ExecClient:
+    """execution's engine API (`docs/engine-api.md` there): one listener, every request HMAC-signed with core's
+    signer (a POST signs its body, a GET the request line `GET <path>[?<query>]`). The key is the engine's own, read
+    from `/run/secrets/qd_publish_key`; its id is configuration. Every request is signed at its own second, so a
+    retry is never read as a replay. Redirects are refused; a timeout is `unknown`, never a refusal."""
 
     def __init__(
         self,
         base_url: str,
-        path: str,
+        key_id: str,
+        key: SecretStr,
         timeout_s: float,
-        socket_path: str | None = None,
         transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
-        self._url = base_url.rstrip("/") + path
-        self._hb = base_url.rstrip("/") + "/v1/heartbeat"
-        if transport is None and socket_path:
-            transport = httpx.HTTPTransport(uds=socket_path)
+        self._base = base_url.rstrip("/")
+        self._key_id, self._key, self._clock = key_id, key, clock
+        self._last_ts = 0
         self._client = httpx.Client(timeout=timeout_s, follow_redirects=False, transport=transport)
 
+    def _headers(self, what: bytes) -> dict[str, str]:
+        ts = max(int(self._clock()), self._last_ts + 1)
+        self._last_ts = ts
+        return signed_headers(what, self._key_id, self._key, ts)
+
     def post(self, doc: Mapping[str, Any]) -> Ack:
+        body = json.dumps(dict(doc), separators=(",", ":")).encode()
         try:
-            r = self._client.post(self._url, json=dict(doc))
+            r = self._client.post(self._base + "/v1/intents", content=body, headers=self._headers(body))
         except httpx.HTTPError:
             return Ack(UNKNOWN, "TRANSPORT")
+        reason = _reason(r)
+        if r.status_code == 202:
+            return Ack(ACCEPTED)
         if r.status_code == 200:
-            try:
-                body = r.json()
-            except ValueError:
-                return Ack(UNKNOWN, "BAD_BODY")
-            status = str(body.get("status", "")) if isinstance(body, dict) else ""
-            codes = body.get("codes") if isinstance(body, dict) else None
-            reason = str(codes[0]) if isinstance(codes, list) and codes and _REASON.fullmatch(str(codes[0])) else ""
-            if status in (ACCEPTED, DUPLICATE):
-                return Ack(status)
-            if status == REFUSED:
-                return Ack(REFUSED, reason or "REFUSED")
-            return Ack(UNKNOWN, "BAD_STATUS")
-        if r.status_code == 409:
             return Ack(DUPLICATE)
-        if 400 <= r.status_code < 500:
-            return Ack(REFUSED, _reason(r))
+        if r.status_code == 401:
+            return Ack(UNKNOWN, "UNAUTHENTICATED")  # never dropped: the same document is signed again later
+        if r.status_code in (400, 409, 422):
+            return Ack(REFUSED, reason)
         return Ack(UNKNOWN, f"HTTP_{r.status_code}")
 
     def heartbeat(self) -> bool:
-        """Tell the gateway this engine is alive; a lost heartbeat cancels the engine's entries there."""
+        """Tell the gateway this engine is alive (at least every 10 s); 30 s of silence is kill state 1."""
+        body = b"{}"
         try:
-            return self._client.post(self._hb, json={}).status_code == 200
+            return (
+                self._client.post(self._base + "/v1/heartbeat", content=body, headers=self._headers(body)).status_code
+                == 200
+            )
         except httpx.HTTPError:
             return False
+
+    def get(self, path: str) -> Any | None:
+        """A signed GET; None on any failure or non-200 (the caller treats it as an unread state)."""
+        try:
+            r = self._client.get(self._base + path, headers=self._headers(f"GET {path}".encode()))
+            return r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
 
     def close(self) -> None:
         self._client.close()
@@ -162,7 +183,8 @@ class IntentClient:
 def _reason(r: httpx.Response) -> str:
     try:
         body = r.json()
-        code = str(body.get("reason_code", "")) if isinstance(body, dict) else ""
+        codes = body.get("codes") if isinstance(body, dict) else None
+        code = str(codes[0]) if isinstance(codes, list) and codes else ""
     except ValueError:
         code = ""
     return code if _REASON.fullmatch(code) else f"HTTP_{r.status_code}"
@@ -212,9 +234,9 @@ class Outbox:
 def still_valid(doc: Mapping[str, Any], now: dt.datetime) -> bool:
     """A pending intent may be posted again only while its own life has not run out (a stale entry is dropped)."""
     created = dt.datetime.fromisoformat(str(doc["created_at"]))
-    ttl = doc["order"]["ttl_s"]
+    ttl = (doc.get("order") or {}).get("ttl_s")
     life = dt.timedelta(seconds=int(ttl) if ttl is not None else 120)
     return now <= created + life
 
 
-__all__ = ["Ack", "Draft", "IntentClient", "LedgerWriteError", "Outbox", "build", "still_valid"]
+__all__ = ["Ack", "Draft", "ExecClient", "LedgerWriteError", "Outbox", "build", "still_valid"]

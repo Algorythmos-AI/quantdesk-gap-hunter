@@ -8,17 +8,17 @@ paths are configuration. They are parsed in this one module, so a different shap
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
 import pandas as pd
-from quantdesk_core import contracts
 from quantdesk_core.clock import to_utc_iso
 from quantdesk_core.errors import FailClosedError
 
 from quantdesk_gap_hunter import view as viewmod
 from quantdesk_gap_hunter.config import Settings
+from quantdesk_gap_hunter.intents import ExecClient
 
 STOCK_FEED = "sip"
 BAR_PAGES = 20
@@ -40,6 +40,25 @@ def _get(client: httpx.Client, url: str, params: Mapping[str, Any] | None = None
         return r.json()
     except ValueError as e:
         raise DataError("DATA_BAD_BODY") from e
+
+
+def _get_h(
+    client: httpx.Client, url: str, params: Mapping[str, Any] | None = None
+) -> tuple[dict[str, Any], Mapping[str, str]]:
+    """`_get`, with the response headers (the feed stamp)."""
+    try:
+        r = client.get(url, params=dict(params or {}))
+    except httpx.HTTPError as e:
+        raise DataError("DATA_TRANSPORT", e.__class__.__name__) from e
+    if r.status_code != 200:
+        raise DataError("DATA_STATUS", str(r.status_code))
+    try:
+        j = r.json()
+    except ValueError as e:
+        raise DataError("DATA_BAD_BODY") from e
+    if not isinstance(j, dict):
+        raise DataError("DATA_BAD_BODY")
+    return j, {k.lower(): v for k, v in r.headers.items()}
 
 
 class HttpMarketData:
@@ -67,33 +86,31 @@ class HttpMarketData:
         return bid, ask, pd.Timestamp(t)
 
     def minute_bars(self, symbols: list[str], start: dt.datetime, end: dt.datetime) -> dict[str, pd.DataFrame]:
-        """One request per symbol (the API serves one). A reply whose quality is not ok is refused."""
+        """`GET /bars?symbols=` (every page read there). The answer must be stamped `x-qd-feed: sip` and its quality ok."""
         frames: dict[str, pd.DataFrame] = {}
-        for sym in symbols:
-            j = _get(
-                self._c,
-                self._url("bars_path"),
-                {
-                    "symbol": sym,
-                    "timeframe": "1Min",
-                    "adjustment": "raw",
-                    "start": to_utc_iso(start),
-                    "end": to_utc_iso(end),
-                },
-            )
-            if not isinstance(j, dict) or str(j.get("feed")) != STOCK_FEED:
+        for i in range(0, len(symbols), BAR_CHUNK):
+            params = {
+                "symbols": ",".join(symbols[i : i + BAR_CHUNK]),
+                "timeframe": "1Min",
+                "adjustment": "raw",
+                "start": to_utc_iso(start),
+                "end": to_utc_iso(end),
+            }
+            j, headers = _get_h(self._c, self._url("bars_path"), params)
+            if headers.get("x-qd-feed") != STOCK_FEED or str(j.get("feed", STOCK_FEED)) != STOCK_FEED:
                 raise DataError("DATA_FEED", "bars that are not from the consolidated tape")
-            if not (j.get("quality") or {}).get("ok", False):
+            if not (j.get("quality") or {}).get("ok", True):
                 raise DataError("DATA_QUALITY", ",".join((j.get("quality") or {}).get("codes", [])))
-            df = pd.DataFrame(j.get("bars") or [])
-            if len(df):
-                df["t"] = pd.to_datetime(df.t, utc=True)
-                frames[sym] = (
-                    df[["t", "o", "h", "l", "c", "v"]]
-                    .drop_duplicates("t", keep="last")
-                    .sort_values("t")
-                    .reset_index(drop=True)
-                )
+            for sym, rows in (j.get("bars") or {}).items():
+                df = pd.DataFrame(rows)
+                if len(df):
+                    df["t"] = pd.to_datetime(df.t, utc=True)
+                    frames[sym] = (
+                        df[["t", "o", "h", "l", "c", "v"]]
+                        .drop_duplicates("t", keep="last")
+                        .sort_values("t")
+                        .reset_index(drop=True)
+                    )
         return frames
 
     def calendar(self, start: dt.date, end: dt.date) -> list[Mapping[str, Any]]:
@@ -123,29 +140,39 @@ class HttpMarketData:
 
 
 class HttpState:
-    """Execution's read-only view of this engine: its entry of the `snapshot` document and its `order_event`s.
-    Every document is checked against its contract; one that fails it makes the whole read `ok=False`."""
+    """Execution's `GET /v1/state/{engine}` plus `GET /v1/intents/{id}` for the intents the engine is following.
+    Terminal answers are kept (they never change), so a poll asks only about what is still moving. No state, no
+    trust: a failed read is `ok=False`."""
 
-    def __init__(self, s: Settings, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, s: Settings, client: ExecClient) -> None:
         self._engine = s.engine
-        self._snap = s.state.base_url + s.snapshot_path
-        self._events = s.state.base_url + s.events_path
-        self._c = httpx.Client(timeout=s.state.timeout_s, follow_redirects=False, transport=transport)
+        self._c = client
+        self._done: dict[str, dict[str, Any]] = {}
 
-    def read(self, now: dt.datetime) -> viewmod.EngineView:
-        try:
-            snap = _get(self._c, self._snap)
-            contracts.validate("snapshot", snap)
-            mine = next((e for e in snap["engines"] if e["engine"] == self._engine), None)
-            evs = _get(self._c, self._events, {"engine": self._engine, "day": now.date().isoformat()})
-            rows = evs.get("events") if isinstance(evs, dict) else evs
-            if not isinstance(rows, list):
-                raise DataError("DATA_BAD_BODY", "events")
-            for ev in rows:
-                contracts.validate("order_event", ev)
-            return viewmod.build(mine, [e for e in rows if e["engine"] == self._engine], now, bool(snap["armed"]))
-        except FailClosedError:
+    def read(self, now: dt.datetime, intent_ids: Sequence[str] = ()) -> viewmod.EngineView:
+        state = self._c.get(f"/v1/state/{self._engine}")
+        if not isinstance(state, dict):
             return viewmod.EngineView(as_of=now, ok=False)
+        docs: list[dict[str, Any]] = []
+        for iid in intent_ids:
+            doc = self._done.get(iid)
+            if doc is None:
+                got = self._c.get(f"/v1/intents/{iid}")
+                if not isinstance(got, dict):
+                    continue  # unknown to the gateway (not yet sent, or lost): no order is invented for it
+                doc = got
+                legs = doc.get("legs", [])
+                if (
+                    legs
+                    and all(str(leg.get("state")) in _TERMINAL_LEGS for leg in legs)
+                    and doc.get("state") in ("closed", "aborted", "received", "sent", "absent")
+                ):
+                    self._done[iid] = doc
+            docs.append(doc)
+        return viewmod.build_exec(state, docs, now)
 
     def close(self) -> None:
         self._c.close()
+
+
+_TERMINAL_LEGS = frozenset({"filled", "canceled", "expired", "rejected", "refused"})

@@ -14,6 +14,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import datetime as dt
 import json
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -51,6 +52,7 @@ ARM_LEAD = dt.timedelta(hours=3, minutes=15)
 DATA_DEADLINE_S = 15.0
 CLOCK_MAX_RTT_S = 1.0
 RUNNER_VERSION = "1"
+HEARTBEAT_S = 5.0
 _pool = cf.ThreadPoolExecutor(max_workers=4, thread_name_prefix="gh-data")
 
 
@@ -251,6 +253,26 @@ class Session:
 
     # ---- a session ----------------------------------------------------------------------------------------------------------
     def run(self) -> int:
+        """The session, with a heartbeat to the gateway every 5 s from its own thread (30 s of silence is kill 1)."""
+        hb = getattr(self.p.sink, "heartbeat", None)
+        stop = threading.Event()
+        thread = None
+        if callable(hb):
+            thread = threading.Thread(target=self._beat, args=(hb, stop), name="gh-heartbeat", daemon=True)
+            thread.start()
+        try:
+            return self._run()
+        finally:
+            stop.set()
+            if thread is not None:
+                thread.join(timeout=5)
+
+    @staticmethod
+    def _beat(hb: Callable[[], bool], stop: threading.Event) -> None:
+        while not stop.wait(HEARTBEAT_S):
+            hb()
+
+    def _run(self) -> int:
         s, p = self.s, self.p
         if bad := self.journal.chain_problems():
             self._page(
@@ -425,7 +447,7 @@ class Session:
                 self.incomplete.append("loop_error")
             p.clock.sleep(s.poll_s)
         # ---- after the close ----
-        end_view = p.state.read(p.clock.now())
+        end_view = p.state.read(p.clock.now(), day.tracked_intents())
         verified = day.end_of_session(end_view, p.clock.now())
         self.flush(day)
         if day.loop_errs:
@@ -458,7 +480,7 @@ class Session:
         hb = getattr(p.sink, "heartbeat", None)
         if callable(hb):
             hb()
-        view = p.state.read(now)
+        view = p.state.read(now, day.tracked_intents())
         self._repost_pending(day)
         syms = day.bar_symbols()
         bars_ok = self._refresh(syms, now, open_dt) if syms else True

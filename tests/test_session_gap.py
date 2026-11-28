@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from gap_days import pool_row
-from harness import GAP_POOL, HALF, OPEN, events, journal, new_world, one, run_session, tape_of, write_pool
+from harness import DAY, GAP_POOL, HALF, OPEN, events, journal, new_world, one, run_session, tape_of, write_pool
 
 # the 09:31 bar breaks the 09:30 high (the one-minute leg of e2): trigger 5.06, stop 4.94, fill 5.07, first target 5.33
 ORB = [OPEN, (5.03, 5.10, 5.01, 5.08, 80_000)]
@@ -217,3 +217,24 @@ def test_a_quote_older_than_the_limit_blocks_the_entry(pooled):
     assert (
         blocked and any("quote_age" in r["blockers"] or "no_quote" in r["blockers"] for r in blocked) and w.posts == []
     )
+
+
+def test_a_withdrawn_entry_is_cancelled_at_the_gateway_not_left_to_its_ttl(tmp_path):
+    from world import at
+
+    write_pool(tmp_path, pool_row("ABC", pm_high=5.10), pool_row("XYZ", rvol_pm=3.0))
+    level = [OPEN, *[(5.02, 5.04, 5.00, 5.02, 30_000)] * 12]  # e1 rests over the 5.10 pre-market high, never reached
+    w = new_world(tape_of(level), sessions=HALF)
+    off = tmp_path / "state" / "entries_off"
+
+    def raise_the_switch(now):
+        if now >= at(DAY, 9, 36, 20):
+            off.parent.mkdir(parents=True, exist_ok=True)
+            off.write_text("")
+
+    w.hooks.append(raise_the_switch)
+    run_session(tmp_path, w)
+    cancels = w.intents_of("cancel")
+    assert cancels and all(c["target_intent_id"] in w.docs and "order" not in c for c in cancels)
+    assert {w.docs[c["target_intent_id"]]["kind"] for c in cancels} == {"entry"}
+    assert [r["why"] for r in events(journal(tmp_path), "entry_cancelled")][-1] == "kill"

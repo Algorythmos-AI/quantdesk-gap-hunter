@@ -465,6 +465,16 @@ class Day:
         syms |= {p.symbol for p in [self.plan, *self.held] if p is not None and p.active}
         return sorted(syms)
 
+    def tracked_intents(self) -> list[str]:
+        """Every intent of a plan still being followed: the gateway is asked about these each poll."""
+        out: list[str] = []
+        for p in self.plans.values():
+            if p.active or not p.recorded:
+                out += p.all_intents
+        for p in self.made:
+            out += [i for i in p.all_intents if i not in out]
+        return list(dict.fromkeys(out))
+
     def needs_selection(self) -> bool:
         return self.gap and not self.gap_selected
 
@@ -770,8 +780,9 @@ class Day:
             return None
         iid = str(doc["intent_id"])
         self.sent_at[iid] = now
-        if doc["order"]["ttl_s"] is not None:
-            self.ttl_of[iid] = int(doc["order"]["ttl_s"])
+        ttl = (doc.get("order") or {}).get("ttl_s")
+        if ttl is not None:
+            self.ttl_of[iid] = int(ttl)
         return doc
 
     def _collar_price(self, p: Plan, obs: Obs) -> tuple[float, float] | None:
@@ -951,6 +962,10 @@ class Day:
                 self.bump("not_placed")
                 if self.plan is p:
                     self.plan, self.staged, self.gap_rested = None, None, ""
+        elif role == "cancel":
+            self.log(
+                "cancel_refused", trade_id=p.trade_id, symbol=p.symbol, reason=ack.reason
+            )  # its ttl_s still ends it
         elif role == "stop":
             self.protect_failed[p.trade_id] = ack.reason or "REFUSED"
             want = p.protect_prices.get(iid)
@@ -1091,6 +1106,7 @@ class Day:
         p.cancel_entry = True
         p.wt["cancel_why"] = why
         self.save(p)
+        self._send_cancel(p, obs)
         self.log(
             "entry_cancelled",
             trade_id=p.trade_id,
@@ -1100,6 +1116,35 @@ class Day:
             state=p.state,
             code=p.code,
         )
+
+    def _send_cancel(self, p: Plan, obs: Obs) -> None:
+        """Withdraw the newest entry intent at the gateway (`kind: cancel`). Its short `ttl_s` stays as the backstop."""
+        live = [i for i in p.entry_intents[-1:] if self._live(obs.view, i, ("e",))]
+        if not live:
+            return
+        d = intents.Draft(
+            "cancel",
+            p.symbol,
+            "buy",
+            0,
+            "limit",
+            None,
+            None,
+            "day",
+            None,
+            None,
+            0.0,
+            p.trigger,
+            self._decision_ts(obs.now),
+            code_of(f"withdraw_{p.wt.get('cancel_why', '')}"),
+            target_intent_id=live[0],
+            plan_id=p.trade_id,
+            role="cancel",
+        )
+        doc = self._build(d, obs.now)
+        if doc is not None:
+            self.intent_of[doc["intent_id"]] = (p, "cancel")
+            self.out.docs.append(doc)
 
     def send_entry(self, p: Plan, obs: Obs, minute: pd.Timestamp, q: Quote | None, keepalive: bool) -> bool:
         """The entry as an intent: a stop-limit buy with its protective stop attached, alive until the minute in
@@ -1242,6 +1287,7 @@ class Day:
             bv=want.bv,
         )
         self.made.append(p)
+        self.plans[p.trade_id] = p
         before = self.plan, self.staged, self.gap_rested
         self.plan, self.staged, self.gap_rested = p, s, key  # in play before it is sent
         placed = self.send_entry(p, obs, minute, q, keepalive=False)

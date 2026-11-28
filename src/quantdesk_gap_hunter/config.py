@@ -53,17 +53,15 @@ class Settings:
     decision_record: str
     budget_usd: float
     switched_on: frozenset[str]
-    intents: Service
-    intents_path: str
-    intents_socket: str | None
-    state: Service
-    snapshot_path: str
-    events_path: str
+    execution: Service
+    exec_key_id: str
+    secrets_dir: Path
     market_data: Service
     md_paths: Mapping[str, str]
     state_dir: Path
     entries_off_file: Path
     catalyst_rules: Path
+    shares_file: Path
     poll_s: float
     settle_s: float
     skew_max_s: float
@@ -114,17 +112,15 @@ def parse(doc: Mapping[str, Any]) -> Settings:
             decision_record=record,
             budget_usd=float(doc["budget_usd"]),
             switched_on=switched,
-            intents=_service(svc["intents"], "intents"),
-            intents_path=str(svc["intents"]["path"]),
-            intents_socket=str(svc["intents"]["socket"]) if svc["intents"].get("socket") else None,
-            state=_service(svc["state"], "state"),
-            snapshot_path=str(svc["state"]["snapshot_path"]),
-            events_path=str(svc["state"]["events_path"]),
+            execution=_service(svc["execution"], "execution"),
+            exec_key_id=str(svc["execution"]["key_id"]),
+            secrets_dir=Path(str(paths.get("secrets_dir", "/run/secrets"))),
             market_data=_service(md, "market_data"),
             md_paths={k: str(md[k]) for k in ("quote_path", "bars_path", "halt_path", "calendar_path", "health_path")},
             state_dir=Path(str(paths["state_dir"])),
             entries_off_file=Path(str(paths["entries_off_file"])),
             catalyst_rules=Path(str(paths["catalyst_rules"])),
+            shares_file=Path(str(paths["shares_file"])),
             poll_s=float(sess["poll_s"]),
             settle_s=float(sess["settle_s"]),
             skew_max_s=float(sess["skew_max_s"]),

@@ -168,6 +168,11 @@ class World:
         contracts.validate("intent", d)
         self.docs[iid] = d
         now = utc(self.t)
+        if d["kind"] == "cancel":
+            for w in self.orders.values():
+                if w.intent_id == d["target_intent_id"] and w.leg == "e" and w.status == "working":
+                    self._end(w, "cancel_confirmed", "canceled")
+            return intents.Ack(intents.ACCEPTED)
         o = d["order"]
         ttl = o["ttl_s"]
         leg = {"entry": "e", "protect": "p", "exit": "x", "flatten": "f"}[d["kind"]]
@@ -359,7 +364,7 @@ class World:
                         self._fill(o, t, min(max(o.stop, float(bar.o)) + self.slip, o.limit), qty, bar)
 
     # ---- StateSource ---------------------------------------------------------------------------------------------------
-    def read(self, now: dt.datetime) -> view.EngineView:
+    def read(self, now: dt.datetime, intent_ids: tuple[str, ...] | list[str] = ()) -> view.EngineView:
         if self.state_down:
             return view.EngineView(as_of=now, ok=False)
         positions = []

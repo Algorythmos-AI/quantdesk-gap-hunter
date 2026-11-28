@@ -417,7 +417,7 @@ pyyaml==6.0.4 \
     --hash=sha256:f5c410f9e2ffc9286279a46f2e8c107edaf3b1123510af59c828a9c15b23c9db \
     --hash=sha256:f617e4e5c619fef5284335b24e3af3a77ce08dc5c389ff4b25033bb2749032b7
     # via -r requirements.in
-quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@528ab2c4a567127880f88854baa0094d2f461d36
+quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@14eaca4ada705ece30ad2f49ef23d0c062db22fb
     # via -r requirements.in
 referencing==0.37.0 \
     --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231 \

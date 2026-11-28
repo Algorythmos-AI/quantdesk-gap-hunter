@@ -4,7 +4,7 @@ engine network) and, in the tests, a scripted double."""
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 import pandas as pd
@@ -28,7 +28,7 @@ class IntentSink(Protocol):
 
 
 class StateSource(Protocol):
-    def read(self, now: dt.datetime) -> EngineView: ...
+    def read(self, now: dt.datetime, intent_ids: Sequence[str] = ()) -> EngineView: ...
 
 
 class Pager(Protocol):
