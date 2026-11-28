@@ -1,0 +1,8 @@
+# Direct runtime dependencies. quantdesk-core is pinned to the commit in the owner's CORE_SHA file; a git
+# dependency cannot carry a hash, so this one line is pinned by commit sha instead (uv writes it unchanged).
+httpx>=0.27,<1
+jsonschema>=4.23,<5
+numpy>=2.1,<3
+pandas>=2.2,<4
+pyyaml>=6.0.2,<7
+quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@bee9247ec35bec6dbc9809bcd70e440ed2dfeb7d
