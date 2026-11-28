@@ -121,9 +121,15 @@ def derive_orders(events: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], 
                 status = REJECTED
             else:
                 status = WORKING
-        elif name in ("intent_received", "sent", "broker_response", "partial_fill", "protected", "rerested"):
-            if status == UNRESOLVED:
-                status = WORKING
+        elif status == UNRESOLVED and name in (
+            "intent_received",
+            "sent",
+            "broker_response",
+            "partial_fill",
+            "protected",
+            "rerested",
+        ):
+            status = WORKING
         out[(iid, leg)] = OrderView(iid, leg, status, filled, avg, name, ev.get("reason_code"))
     return out
 

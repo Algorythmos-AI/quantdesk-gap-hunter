@@ -8,3 +8,7 @@
 !contracts/
 **/__pycache__
 **/*.pyc
+!config/
+!jobs.yaml
+!README.md
+!CORE_SHA

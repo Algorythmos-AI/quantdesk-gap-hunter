@@ -16,6 +16,7 @@ replacement, which is the confirmed-cancel rule of the paper desk.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import math
 import re
@@ -640,8 +641,15 @@ class Day:
                 )
                 if why is not None:
                     if not p.cancel_entry:  # it ended by its own short life: journaled as the paper desk journals it
-                        self.log("entry_cancelled", trade_id=p.trade_id, symbol=p.symbol, why=why, filled=0,
-                                 state="aborted", code=p.code)
+                        self.log(
+                            "entry_cancelled",
+                            trade_id=p.trade_id,
+                            symbol=p.symbol,
+                            why=why,
+                            filled=0,
+                            state="aborted",
+                            code=p.code,
+                        )
                     p.state = "aborted"
                     p.log.append(["entry_ended", why])
                     self.bump(why)
@@ -1097,10 +1105,8 @@ class Day:
         """The entry as an intent: a stop-limit buy with its protective stop attached, alive until the minute in
         progress ends (or the order's own window, if that is sooner)."""
         end = pd.Timestamp(obs.now).floor("min") + pd.Timedelta(minutes=1)
-        try:
+        with contextlib.suppress(ValueError):
             end = min(end, pd.Timestamp(dt.datetime.fromisoformat(p.expires))) if p.expires else end
-        except ValueError:
-            pass
         ttl = max(1, min(86400, int((end - pd.Timestamp(obs.now)).total_seconds())))
         qty = p.qty - p.filled_qty
         mid = (q[0] + q[1]) / 2 if q else p.trigger

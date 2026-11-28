@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
-
 from quantdesk_core import contracts
 from quantdesk_core.clock import ET, to_utc_iso
+
 from quantdesk_gap_hunter import intents, view
 
 MINUTE = dt.timedelta(minutes=1)
@@ -85,8 +85,16 @@ class Ord:
 class World:
     """Clock, tape and gateway in one place, so a test can drive a whole session and read what happened."""
 
-    def __init__(self, tape: Tape, sessions: Mapping[dt.date, tuple[str, str]], start: dt.datetime, *, slip: float = 0.01,
-                 crash_at: dt.datetime | None = None, volume_frac: float = 0.10) -> None:
+    def __init__(
+        self,
+        tape: Tape,
+        sessions: Mapping[dt.date, tuple[str, str]],
+        start: dt.datetime,
+        *,
+        slip: float = 0.01,
+        crash_at: dt.datetime | None = None,
+        volume_frac: float = 0.10,
+    ) -> None:
         self.tape, self.sessions, self.t = tape, dict(sessions), start
         self.slip, self.crash_at, self.volume_frac = slip, crash_at, volume_frac
         self.orders: dict[str, Ord] = {}
@@ -125,7 +133,11 @@ class World:
         return {s: df for s in symbols if len(df := self.tape.closed(s, start, self.t))}
 
     def calendar(self, start: dt.date, end: dt.date) -> list[Mapping[str, Any]]:
-        return [{"date": d.isoformat(), "open": o, "close": c} for d, (o, c) in sorted(self.sessions.items()) if start <= d <= end]
+        return [
+            {"date": d.isoformat(), "open": o, "close": c}
+            for d, (o, c) in sorted(self.sessions.items())
+            if start <= d <= end
+        ]
 
     def reference_time(self) -> dt.datetime:
         return self.t - dt.timedelta(seconds=self.skew)
@@ -163,8 +175,20 @@ class World:
             for w in self.orders.values():
                 if w.symbol == d["symbol"] and w.leg == "p" and w.status == "working":
                     self._end(w, "cancel_confirmed", "canceled")
-        order = Ord(f"{iid}-{leg}0", iid, leg, d["symbol"], d["side"], d["qty"], o["type"], o["limit_price"], o["stop_price"],
-                    now, now + pd.Timedelta(seconds=ttl) if ttl else None, d["kind"])
+        order = Ord(
+            f"{iid}-{leg}0",
+            iid,
+            leg,
+            d["symbol"],
+            d["side"],
+            d["qty"],
+            o["type"],
+            o["limit_price"],
+            o["stop_price"],
+            now,
+            now + pd.Timedelta(seconds=ttl) if ttl else None,
+            d["kind"],
+        )
         self.orders[order.cid] = order
         self._event("intent_received", iid, None)
         self._event("sent", iid, order.cid)
@@ -173,12 +197,35 @@ class World:
         return intents.Ack(intents.ACCEPTED)
 
     # ---- the gateway's books -------------------------------------------------------------------------------------------
-    def _event(self, name: str, iid: str, cid: str | None, *, status: str | None = None, qty: float | None = None,
-               avg: float | None = None, reason: str | None = None) -> None:
-        self.events.append({"schema": "quantdesk/order_event@1", "event": name, "seq": len(self.events), "intent_id": iid,
-                            "engine": ENGINE, "account_ref": ACCOUNT, "client_order_id": cid, "broker_order_id": None,
-                            "broker_status": status, "qty_filled": qty, "avg_price": avg, "reason_code": reason,
-                            "raw": None, "ts": to_utc_iso(self.t)})
+    def _event(
+        self,
+        name: str,
+        iid: str,
+        cid: str | None,
+        *,
+        status: str | None = None,
+        qty: float | None = None,
+        avg: float | None = None,
+        reason: str | None = None,
+    ) -> None:
+        self.events.append(
+            {
+                "schema": "quantdesk/order_event@1",
+                "event": name,
+                "seq": len(self.events),
+                "intent_id": iid,
+                "engine": ENGINE,
+                "account_ref": ACCOUNT,
+                "client_order_id": cid,
+                "broker_order_id": None,
+                "broker_status": status,
+                "qty_filled": qty,
+                "avg_price": avg,
+                "reason_code": reason,
+                "raw": None,
+                "ts": to_utc_iso(self.t),
+            }
+        )
 
     def _end(self, o: Ord, event: str, status: str) -> None:
         o.status = "cancelled" if event != "fill" else "filled"
@@ -198,10 +245,18 @@ class World:
         if sign > 0:
             p[1] = (p[1] * p[0] + price * qty) / (p[0] + qty)
         p[0] += sign * qty
-        self.fills.append({"t": pd.Timestamp(t), "cid": o.cid, "symbol": o.symbol, "side": o.side, "qty": qty, "price": price})
+        self.fills.append(
+            {"t": pd.Timestamp(t), "cid": o.cid, "symbol": o.symbol, "side": o.side, "qty": qty, "price": price}
+        )
         done = o.filled >= o.qty
-        self._event("fill" if done else "partial_fill", o.intent_id, o.cid, status="filled" if done else "partially_filled",
-                    qty=float(o.filled), avg=o.avg)
+        self._event(
+            "fill" if done else "partial_fill",
+            o.intent_id,
+            o.cid,
+            status="filled" if done else "partially_filled",
+            qty=float(o.filled),
+            avg=o.avg,
+        )
         if done:
             o.status = "filled"
         if o.side == "buy":
@@ -223,8 +278,20 @@ class World:
         cid = f"{entry.intent_id}-p0"
         leg = self.orders.get(cid)
         if leg is None:
-            leg = Ord(cid, entry.intent_id, "p", entry.symbol, "sell", entry.filled, "stop", None, prot["stop_price"],
-                      utc(self.t), None, "protect")
+            leg = Ord(
+                cid,
+                entry.intent_id,
+                "p",
+                entry.symbol,
+                "sell",
+                entry.filled,
+                "stop",
+                None,
+                prot["stop_price"],
+                utc(self.t),
+                None,
+                "protect",
+            )
             self.orders[cid] = leg
             self._event("protected", entry.intent_id, cid, status="accepted")
         else:
@@ -261,8 +328,14 @@ class World:
 
     def _apply(self, sym: str, bar: Any) -> None:
         t = pd.Timestamp(bar.t)
-        live = [o for o in self.orders.values() if o.symbol == sym and o.status == "working" and t + MINUTE > o.created
-                and (o.expires is None or t < o.expires)]
+        live = [
+            o
+            for o in self.orders.values()
+            if o.symbol == sym
+            and o.status == "working"
+            and t + MINUTE > o.created
+            and (o.expires is None or t < o.expires)
+        ]
         rank = {("sell", "stop"): 0, ("sell", "limit"): 2}
         for o in sorted(live, key=lambda x: rank.get((x.side, x.type), 3)):
             if o.status != "working":
@@ -292,19 +365,60 @@ class World:
         positions = []
         for sym, (qty, avg) in sorted(self.pos.items()):
             stops = [o for o in self.orders.values() if o.symbol == sym and o.leg == "p" and o.status == "working"]
-            positions.append({"asset_class": "stock", "symbol": sym, "occ": None, "qty": qty, "avg_price": round(avg, 4),
-                              "protected_at_broker": sum(o.qty - o.filled for o in stops) >= qty > 0,
-                              "stop_order_ids": [o.cid[-20:] for o in stops][:8]})
-        working = [{"client_order_id": o.cid, "broker_order_id": None, "kind": o.kind, "side": o.side, "type": o.type,
-                    "qty": float(o.qty), "limit_price": o.limit, "stop_price": o.stop, "broker_status": "new"}
-                   for o in self.orders.values() if o.status == "working"]
-        snap = {"schema": "quantdesk/snapshot@1", "as_of": to_utc_iso(now), "account_ref": ACCOUNT, "armed": True,
-                "arm_expires_at": None, "kill_state": self.kill_state,
-                "engines": [{"engine": ENGINE, "armed": True, "kill_state": self.kill_state, "budget_usd": 600.0,
-                             "used_usd": 0.0, "left_usd": 600.0, "latches": [], "positions": positions,
-                             "working_orders": working, "health": {"status": "ok", "codes": []},
-                             "slo": {"order_ack_p95_ms": None, "journal_lag_ms": None, "quote_age_ms": None,
-                                     "heartbeat_age_s": None}}]}
+            positions.append(
+                {
+                    "asset_class": "stock",
+                    "symbol": sym,
+                    "occ": None,
+                    "qty": qty,
+                    "avg_price": round(avg, 4),
+                    "protected_at_broker": sum(o.qty - o.filled for o in stops) >= qty > 0,
+                    "stop_order_ids": [o.cid[-20:] for o in stops][:8],
+                }
+            )
+        working = [
+            {
+                "client_order_id": o.cid,
+                "broker_order_id": None,
+                "kind": o.kind,
+                "side": o.side,
+                "type": o.type,
+                "qty": float(o.qty),
+                "limit_price": o.limit,
+                "stop_price": o.stop,
+                "broker_status": "new",
+            }
+            for o in self.orders.values()
+            if o.status == "working"
+        ]
+        snap = {
+            "schema": "quantdesk/snapshot@1",
+            "as_of": to_utc_iso(now),
+            "account_ref": ACCOUNT,
+            "armed": True,
+            "arm_expires_at": None,
+            "kill_state": self.kill_state,
+            "engines": [
+                {
+                    "engine": ENGINE,
+                    "armed": True,
+                    "kill_state": self.kill_state,
+                    "budget_usd": 600.0,
+                    "used_usd": 0.0,
+                    "left_usd": 600.0,
+                    "latches": [],
+                    "positions": positions,
+                    "working_orders": working,
+                    "health": {"status": "ok", "codes": []},
+                    "slo": {
+                        "order_ack_p95_ms": None,
+                        "journal_lag_ms": None,
+                        "quote_age_ms": None,
+                        "heartbeat_age_s": None,
+                    },
+                }
+            ],
+        }
         contracts.validate("snapshot", snap)
         for ev in self.events:
             contracts.validate("order_event", ev)

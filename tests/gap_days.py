@@ -1,5 +1,6 @@
 # Ported from trading-lab-research@96b66c09 tests/unit/gap_days.py; changes: write_pool replaced by a plan builder; imports
 """Synthetic gap days for tests: pool rows, five-minute buckets and constructed setups. No market data."""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -15,11 +16,29 @@ POOL_DAY = dt.date(2024, 3, 1)
 
 def pool_row(symbol: str, **kw) -> dict:
     """A pool row that passes Gap Hunter's hard filters with no headline (volume carries it)."""
-    base = {"date": POOL_DAY, "symbol": symbol, "price_0925": 5.0, "gap_pct": 20.0, "pm_volume": 300_000.0, "rvol_pm": 5.0,
-            "float_shares": 10_000_000.0, "catalyst_status": "none", "catalyst_category": "", "catalyst_score": 0.0,
-            "former_runner": False, "headlines_n": 0, "trend_ok": False, "window_ok": False, "pm_consolidation": False,
-            "suspect_split": False, "pm_high": float("nan"), "pm_pattern": None, "pm_pattern_trigger": float("nan"),
-            "pm_pattern_stop": float("nan"), "overhead_levels": [99.0]}
+    base = {
+        "date": POOL_DAY,
+        "symbol": symbol,
+        "price_0925": 5.0,
+        "gap_pct": 20.0,
+        "pm_volume": 300_000.0,
+        "rvol_pm": 5.0,
+        "float_shares": 10_000_000.0,
+        "catalyst_status": "none",
+        "catalyst_category": "",
+        "catalyst_score": 0.0,
+        "former_runner": False,
+        "headlines_n": 0,
+        "trend_ok": False,
+        "window_ok": False,
+        "pm_consolidation": False,
+        "suspect_split": False,
+        "pm_high": float("nan"),
+        "pm_pattern": None,
+        "pm_pattern_trigger": float("nan"),
+        "pm_pattern_stop": float("nan"),
+        "overhead_levels": [99.0],
+    }
     return {**base, **kw}
 
 
@@ -33,10 +52,17 @@ def plan_with(*rows: dict, pm: pd.DataFrame | None = None, day: dt.date = POOL_D
     pm_bars: dict = {}
     if pm is not None:
         for sym, g in pm.groupby("symbol"):
-            pm_bars[str(sym)] = [{"t": pd.Timestamp(r.t).isoformat(), "o": r.o, "h": r.h, "l": r.l, "c": r.c, "v": r.v}
-                                 for r in g.itertuples()]
-    clean = [{k: (None if isinstance(v, float) and v != v else (v.isoformat() if isinstance(v, dt.date) else v))
-              for k, v in r.items()} for r in rows]
+            pm_bars[str(sym)] = [
+                {"t": pd.Timestamp(r.t).isoformat(), "o": r.o, "h": r.h, "l": r.l, "c": r.c, "v": r.v}
+                for r in g.itertuples()
+            ]
+    clean = [
+        {
+            k: (None if isinstance(v, float) and v != v else (v.isoformat() if isinstance(v, dt.date) else v))
+            for k, v in r.items()
+        }
+        for r in rows
+    ]
     return {"pool": {"day": day.isoformat(), "rows": clean, "pm_bars": pm_bars}, "funnel": funnel}
 
 
@@ -63,19 +89,22 @@ def random_day(seed: int) -> tuple[pd.DataFrame, dict, float]:
     for i in range(130):
         c = max(1.0, px + rng.normal(drift, vol))
         hi, lo = max(px, c) + abs(rng.normal(0, vol / 2)), min(px, c) - abs(rng.normal(0, vol / 2))
-        v = int(rng.choice([150_000, 150_000, 150_000, 90_000])) if i == 0 else \
-            int(rng.choice([2_000, 8_000, 20_000, 60_000, 250_000]))
+        v = (
+            int(rng.choice([150_000, 150_000, 150_000, 90_000]))
+            if i == 0
+            else int(rng.choice([2_000, 8_000, 20_000, 60_000, 250_000]))
+        )
         rows.append((round(px, 2), round(hi, 2), round(lo, 2), round(c, 2), v))
         px = c
     bars = minute_bars(rows)
-    if rng.random() < 0.45:                                    # a thin name: some minutes never print
+    if rng.random() < 0.45:  # a thin name: some minutes never print
         drop = set(rng.choice(np.arange(1, 100), size=int(rng.integers(1, 12)), replace=False).tolist())
         if rng.random() < 0.3:
-            drop |= {1}                                        # the 09:31 minute
+            drop |= {1}  # the 09:31 minute
         if rng.random() < 0.3:
-            drop |= {4, 19, 24}                                # the last minute of a five-minute bar
+            drop |= {4, 19, 24}  # the last minute of a five-minute bar
         if rng.random() < 0.08:
-            drop |= {0}                                        # no 09:30 bar at all
+            drop |= {0}  # no 09:30 bar at all
         bars = bars.drop(index=sorted(drop)).reset_index(drop=True)
     h0 = float(bars.h.iloc[0])
     ctx: dict = {"overhead": [], "pm_high": None, "pm_pattern": None, "pm_bars": None}
@@ -87,8 +116,13 @@ def random_day(seed: int) -> tuple[pd.DataFrame, dict, float]:
     if rng.random() < 0.5:
         ctx["overhead"] = sorted(round(h0 + float(x), 2) for x in rng.uniform(0.05, 1.5, size=int(rng.integers(1, 4))))
     if rng.random() < 0.5:
-        ctx["pm_bars"] = minute_bars([(r[0], r[1], r[2], r[3], int(rng.choice([500, 5_000, 40_000])))
-                                      for r in flat(60, round(h0 - 0.05, 2), spread=0.02)], start_et="08:30")
+        ctx["pm_bars"] = minute_bars(
+            [
+                (r[0], r[1], r[2], r[3], int(rng.choice([500, 5_000, 40_000])))
+                for r in flat(60, round(h0 - 0.05, 2), spread=0.02)
+            ],
+            start_et="08:30",
+        )
     return bars, ctx, float(rng.choice([0.01, 0.01, 0.01, 0.02, 0.025]))
 
 
@@ -99,8 +133,16 @@ def flag_setup() -> tuple[list[tuple], float, float]:
     """09:30-09:45 quiet, three green five-minute bars, a light flag 10:00-10:05. (rows to 10:05, trigger, stop)"""
     rows = [(4.00, 4.05, 3.98, 4.04, 150_000)] + flat(14, 4.04, v=20_000)
     for lo, hi in [(4.04, 4.20), (4.20, 4.36), (4.36, 4.52)]:
-        rows += [(round(lo + (hi - lo) * i / 5, 2), round(lo + (hi - lo) * (i + 1) / 5, 2),
-                  round(lo + (hi - lo) * i / 5, 2), round(lo + (hi - lo) * (i + 1) / 5, 2), 60_000) for i in range(5)]
+        rows += [
+            (
+                round(lo + (hi - lo) * i / 5, 2),
+                round(lo + (hi - lo) * (i + 1) / 5, 2),
+                round(lo + (hi - lo) * i / 5, 2),
+                round(lo + (hi - lo) * (i + 1) / 5, 2),
+                60_000,
+            )
+            for i in range(5)
+        ]
     rows += [(4.52, 4.52, 4.41, 4.50, 6_000)] * 5
     return rows, 4.53, 4.40
 
@@ -124,22 +166,26 @@ def abcd_setup() -> tuple[list[tuple], float, float]:
 def after(kind: str, trigger: float, stop: float, v: int = 300_000) -> list[tuple]:
     """What follows the signal bar. `v`: the volume of the minute that breaks out."""
     t, quiet = trigger, [(trigger - 0.03, trigger - 0.02, trigger - 0.04, trigger - 0.03, 4_000)]
-    if kind == "fill":                    # a quiet minute, then through the trigger and on
+    if kind == "fill":  # a quiet minute, then through the trigger and on
         rows = quiet + [(t - 0.03, t + 0.06, t - 0.03, t + 0.05, v)]
         px = t + 0.05
         for _ in range(12):
             rows.append((px, px + 0.05, px - 0.01, px + 0.04, 30_000))
             px = round(px + 0.04, 2)
         return rows + [(px, px + 0.01, px - 0.30, px - 0.28, 30_000)] * 2
-    if kind == "gap":                     # opens over the collar: never fills
+    if kind == "gap":  # opens over the collar: never fills
         return quiet + [(t + 0.20, t + 0.30, t + 0.18, t + 0.25, v)]
-    if kind == "stop_first":              # trades under the stop before the trigger, then runs
+    if kind == "stop_first":  # trades under the stop before the trigger, then runs
         return quiet + [(t - 0.03, t - 0.02, stop - 0.05, stop - 0.02, v), (stop, t + 0.20, stop, t + 0.15, v)]
-    if kind == "stall":                   # fills and goes nowhere
-        return quiet + [(t - 0.03, t + 0.02, t - 0.03, t + 0.01, v)] + [(t + 0.01, t + 0.02, t - 0.01, t + 0.01, 9_000)] * 12
-    if kind == "stopped":                 # fills and falls through the stop
+    if kind == "stall":  # fills and goes nowhere
+        return (
+            quiet
+            + [(t - 0.03, t + 0.02, t - 0.03, t + 0.01, v)]
+            + [(t + 0.01, t + 0.02, t - 0.01, t + 0.01, 9_000)] * 12
+        )
+    if kind == "stopped":  # fills and falls through the stop
         return quiet + [(t - 0.03, t + 0.02, t - 0.03, t + 0.01, v), (t + 0.01, t + 0.01, stop - 0.10, stop - 0.08, v)]
-    return quiet * 3                      # "never": the trigger is not reached
+    return quiet * 3  # "never": the trigger is not reached
 
 
 E3_SETUPS = {"flag": flag_setup, "flat_top": flat_top_setup, "abcd": abcd_setup}

@@ -6,7 +6,7 @@ import datetime as dt
 import json
 
 import pytest
-from gap_days import pool_row
+
 from harness import (
     DAY,
     GAP_POOL,
@@ -20,22 +20,21 @@ from harness import (
     new_world,
     one,
     run_session,
-    settings_for,
     tape_of,
     write_pool,
 )
+from quantdesk_gap_hunter.journal import Journal
+from quantdesk_gap_hunter.session import EXIT_INCOMPLETE, EXIT_OK, EXIT_REFUSED
 from test_session_gap import ORB, RED, RUN, STOPPED
 from world import Crash, at
-
-from quantdesk_gap_hunter import intents, session
-from quantdesk_gap_hunter.journal import Journal
-from quantdesk_gap_hunter.session import EXIT_INCOMPLETE, EXIT_OK, EXIT_REFUSED, Ports
 
 THIN = (5.00, 5.05, 4.95, 5.02, 50_000)  # a 09:30 bar under the first-minute volume
 QUIET = (5.02, 5.04, 5.00, 5.02, 30_000)
 RED_XYZ = [RED, (4.98, 5.00, 4.90, 4.92, 50_000), (4.92, 4.96, 4.91, 4.95, 40_000), (4.95, 4.98, 4.93, 4.96, 40_000),
            (4.96, 4.99, 4.94, 4.97, 40_000), *[(4.97, 4.99, 4.95, 4.97, 30_000)] * 20]  # fmt: skip
-HOLD = RUN + [(5.60 + 0.004 * i, 5.60 + 0.004 * i + 0.01, 5.60 + 0.004 * i - 0.004, 5.60 + 0.004 * i, 40_000) for i in range(200)]  # rising lows: nothing exits early
+HOLD = RUN + [
+    (5.60 + 0.004 * i, 5.60 + 0.004 * i + 0.01, 5.60 + 0.004 * i - 0.004, 5.60 + 0.004 * i, 40_000) for i in range(200)
+]  # rising lows: nothing exits early
 HALF_13 = {PREV: ("09:30", "16:00"), DAY: ("09:30", "13:00"), NEXT: ("09:30", "16:00")}
 
 
@@ -108,7 +107,11 @@ def test_673_an_attempt_spent_before_the_crash_stays_spent_after_it(pooled):
 
 
 # ---- #635: a stop that did not rest is asked for again, and the exit is still managed ---------------------------------------
-FELL = ORB + [(5.08, 5.10, 5.05, 5.08, 60_000), (5.08, 5.09, 5.04, 5.06, 60_000), *[(4.80, 4.82, 4.78, 4.80, 60_000)] * 30]
+FELL = ORB + [
+    (5.08, 5.10, 5.05, 5.08, 60_000),
+    (5.08, 5.09, 5.04, 5.06, 60_000),
+    *[(4.80, 4.82, 4.78, 4.80, 60_000)] * 30,
+]
 
 
 def lose_the_stop_at(when):
@@ -118,7 +121,7 @@ def lose_the_stop_at(when):
         if not done and now >= when:
             for o in w_ref[0].orders.values():
                 if o.leg == "p" and o.status == "working":
-                    w_ref[0]._end(o, "cancel_confirmed", "canceled")  # noqa: SLF001
+                    w_ref[0]._end(o, "cancel_confirmed", "canceled")
                     done.append(o.cid)
 
     return hook
@@ -158,7 +161,9 @@ def pd_ts(t):
 
 
 def test_635_a_refused_stop_move_is_journaled_and_the_engine_leaves_when_the_market_is_under_it(pooled):
-    w = new_world(tape_of(ORB + [(5.08, 5.20, 5.07, 5.18, 60_000)] + [(5.00, 5.01, 4.98, 5.00, 60_000)] * 20), sessions=HALF)
+    w = new_world(
+        tape_of(ORB + [(5.08, 5.20, 5.07, 5.18, 60_000)] + [(5.00, 5.01, 4.98, 5.00, 60_000)] * 20), sessions=HALF
+    )
     w.refusals = lambda doc: "STOP_ABOVE_MARKET" if doc["kind"] == "protect" else None
     code, _ = run_session(pooled, w)
     j = journal(pooled)

@@ -43,6 +43,9 @@ def _get(client: httpx.Client, url: str, params: Mapping[str, Any] | None = None
 
 
 class HttpMarketData:
+    """market-data's internal API (docs/api.md in quantdesk-market-data): `usable: true` is the only "may enter"
+    flag; a quote that is not usable is no quote, so it blocks an entry and prices no exit."""
+
     def __init__(self, s: Settings, transport: httpx.BaseTransport | None = None) -> None:
         self._base = s.market_data.base_url
         self._paths = dict(s.md_paths)
@@ -52,11 +55,11 @@ class HttpMarketData:
         return self._base + self._paths[key].format(**kw)
 
     def quote(self, symbol: str) -> tuple[float, float, pd.Timestamp] | None:
-        j = _get(self._c, self._url("quote_path", symbol=symbol), {"feed": STOCK_FEED})
-        if not isinstance(j, dict) or str(j.get("feed", STOCK_FEED)) != STOCK_FEED:
+        j = _get(self._c, self._url("quote_path", symbol=symbol))
+        if not isinstance(j, dict) or str(j.get("feed")) != STOCK_FEED:
             raise DataError("DATA_FEED", "a quote that is not from the consolidated tape")
-        bid, ask, t = j.get("bid"), j.get("ask"), j.get("t")
-        if not bid or not ask or t is None:
+        bid, ask, t = j.get("bid"), j.get("ask"), j.get("ts")
+        if j.get("usable") is not True or not bid or not ask or t is None:
             return None
         bid, ask = float(bid), float(ask)
         if bid <= 0 or ask < bid:
@@ -64,30 +67,25 @@ class HttpMarketData:
         return bid, ask, pd.Timestamp(t)
 
     def minute_bars(self, symbols: list[str], start: dt.datetime, end: dt.datetime) -> dict[str, pd.DataFrame]:
-        out: dict[str, list[dict[str, Any]]] = {}
-        for i in range(0, len(symbols), BAR_CHUNK):
-            params: dict[str, Any] = {
-                "symbols": ",".join(symbols[i : i + BAR_CHUNK]),
-                "timeframe": "1Min",
-                "feed": STOCK_FEED,
-                "start": to_utc_iso(start),
-                "end": to_utc_iso(end),
-            }
-            for _ in range(BAR_PAGES):
-                j = _get(self._c, self._url("bars_path"), params)
-                if not isinstance(j, dict) or str(j.get("feed", STOCK_FEED)) != STOCK_FEED:
-                    raise DataError("DATA_FEED", "bars that are not from the consolidated tape")
-                for sym, rows in (j.get("bars") or {}).items():
-                    out.setdefault(sym, []).extend(rows)
-                token = j.get("next_page_token")
-                if not token:
-                    break
-                params["page_token"] = token
-            else:
-                raise DataError("DATA_PAGES", "more pages than the cap")
+        """One request per symbol (the API serves one). A reply whose quality is not ok is refused."""
         frames: dict[str, pd.DataFrame] = {}
-        for sym, rows in out.items():
-            df = pd.DataFrame(rows)
+        for sym in symbols:
+            j = _get(
+                self._c,
+                self._url("bars_path"),
+                {
+                    "symbol": sym,
+                    "timeframe": "1Min",
+                    "adjustment": "raw",
+                    "start": to_utc_iso(start),
+                    "end": to_utc_iso(end),
+                },
+            )
+            if not isinstance(j, dict) or str(j.get("feed")) != STOCK_FEED:
+                raise DataError("DATA_FEED", "bars that are not from the consolidated tape")
+            if not (j.get("quality") or {}).get("ok", False):
+                raise DataError("DATA_QUALITY", ",".join((j.get("quality") or {}).get("codes", [])))
+            df = pd.DataFrame(j.get("bars") or [])
             if len(df):
                 df["t"] = pd.to_datetime(df.t, utc=True)
                 frames[sym] = (
@@ -100,21 +98,25 @@ class HttpMarketData:
 
     def calendar(self, start: dt.date, end: dt.date) -> list[Mapping[str, Any]]:
         j = _get(self._c, self._url("calendar_path"), {"start": start.isoformat(), "end": end.isoformat()})
-        rows = j.get("days") if isinstance(j, dict) else j
+        rows = j.get("sessions") if isinstance(j, dict) else None
         if not isinstance(rows, list):
             raise DataError("DATA_BAD_BODY", "calendar")
-        return rows
+        out: list[Mapping[str, Any]] = []
+        for r in rows:
+            o, c = dt.datetime.fromisoformat(r["open"]), dt.datetime.fromisoformat(r["close"])
+            out.append({"date": r["date"], "open": o.strftime("%H:%M"), "close": c.strftime("%H:%M")})
+        return out
 
     def reference_time(self) -> dt.datetime:
         j = _get(self._c, self._url("health_path"))
-        t = j.get("time") if isinstance(j, dict) else None
+        t = j.get("ts") if isinstance(j, dict) else None
         if not isinstance(t, str):
-            raise DataError("DATA_BAD_BODY", "time")
+            raise DataError("DATA_BAD_BODY", "ts")
         return dt.datetime.fromisoformat(t)
 
     def halted(self, symbol: str) -> bool:
         j = _get(self._c, self._url("halt_path", symbol=symbol))
-        return bool(j.get("halted")) if isinstance(j, dict) else True  # unknown is halted
+        return not (isinstance(j, dict) and j.get("state") == "trading")  # unknown is halted
 
     def close(self) -> None:
         self._c.close()

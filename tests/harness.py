@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from gap_days import plan_with, pool_row
-from spec_bars import minute_bars
-from world import ENGINE, Tape, World, at
 
+from gap_days import plan_with, pool_row
 from quantdesk_gap_hunter import config, session
 from quantdesk_gap_hunter.session import Ports
+from spec_bars import minute_bars
+from world import ENGINE, Tape, World, at
 
 DAY, PREV, NEXT = dt.date(2024, 3, 1), dt.date(2024, 2, 29), dt.date(2024, 3, 4)
 SESSIONS = {d: ("09:30", "16:00") for d in (PREV, DAY, NEXT)}
@@ -49,9 +49,14 @@ def tape_of(rows: list[tuple], spread: float = 0.02, more: dict[str, list[tuple]
 
 def settings_for(root: Path, **over: Any) -> config.Settings:
     s = config.load()
-    return dataclasses.replace(s, state_dir=root / "state", entries_off_file=root / "state" / "entries_off",
-                               decision_record=over.pop("decision_record", RECORD),
-                               switched_on=over.pop("switched_on", frozenset({"gap"})), **over)
+    return dataclasses.replace(
+        s,
+        state_dir=root / "state",
+        entries_off_file=root / "state" / "entries_off",
+        decision_record=over.pop("decision_record", RECORD),
+        switched_on=over.pop("switched_on", frozenset({"gap"})),
+        **over,
+    )
 
 
 def write_pool(root: Path, *rows: dict, day: dt.date = DAY, **kw: Any) -> None:
@@ -83,11 +88,29 @@ def run_session(root: Path, world: World, day: dt.date = DAY, **over: Any) -> tu
     return code, sess
 
 
-def new_world(tape: Tape, start: tuple[int, int] = (9, 25), sessions: dict[dt.date, tuple[str, str]] | None = None,
-              crash_at: dt.datetime | None = None) -> World:
+def new_world(
+    tape: Tape,
+    start: tuple[int, int] = (9, 25),
+    sessions: dict[dt.date, tuple[str, str]] | None = None,
+    crash_at: dt.datetime | None = None,
+) -> World:
     return World(tape, sessions or SESSIONS, at(DAY, *start), crash_at=crash_at)
 
 
 GAP_POOL = (pool_row("ABC"), pool_row("XYZ", rvol_pm=3.0))
-__all__ = ["DAY", "ENGINE", "GAP_POOL", "HALF", "OPEN", "SESSIONS", "events", "journal", "new_world", "one",
-           "run_session", "settings_for", "tape_of", "write_pool"]
+__all__ = [
+    "DAY",
+    "ENGINE",
+    "GAP_POOL",
+    "HALF",
+    "OPEN",
+    "SESSIONS",
+    "events",
+    "journal",
+    "new_world",
+    "one",
+    "run_session",
+    "settings_for",
+    "tape_of",
+    "write_pool",
+]

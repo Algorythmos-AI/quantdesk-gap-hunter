@@ -19,6 +19,7 @@ from pathlib import Path
 from quantdesk_core import contracts
 from quantdesk_core.alerts import Alerts, Pager
 from quantdesk_core.errors import FailClosedError
+
 from quantdesk_gap_hunter import config, premarket, session
 from quantdesk_gap_hunter.account import NotLatched, StateError, reset_latch
 from quantdesk_gap_hunter.clients import HttpMarketData, HttpState
@@ -71,7 +72,11 @@ def cmd_session() -> int:
     s = _settings()
     contracts.assert_lock()
     pager = CorePager(s)
-    md, st, sink = HttpMarketData(s), HttpState(s), IntentClient(s.intents.base_url, s.intents_path, s.intents.timeout_s)
+    md, st, sink = (
+        HttpMarketData(s),
+        HttpState(s),
+        IntentClient(s.intents.base_url, s.intents_path, s.intents.timeout_s, s.intents_socket),
+    )
     try:
         ports = session.Ports(md, sink, st, pager, SystemClock())
         return session.run(s, ports)

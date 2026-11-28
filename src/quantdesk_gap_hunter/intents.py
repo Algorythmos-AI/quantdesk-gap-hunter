@@ -106,12 +106,22 @@ class Ack:
 
 
 class IntentClient:
-    """POST /intents on the execution gateway. Redirects are refused; a timeout is `unknown`, never a refusal."""
+    """POST /v1/intents on execution's per-engine unix socket (the socket is the engine's identity; the engine holds
+    no credential). A refusal is a 200 with `status: refused` and codes; a 4xx means the request itself was
+    malformed. Redirects are refused; a timeout is `unknown`, never a refusal."""
 
     def __init__(
-        self, base_url: str, path: str, timeout_s: float, transport: httpx.BaseTransport | None = None
+        self,
+        base_url: str,
+        path: str,
+        timeout_s: float,
+        socket_path: str | None = None,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._url = base_url.rstrip("/") + path
+        self._hb = base_url.rstrip("/") + "/v1/heartbeat"
+        if transport is None and socket_path:
+            transport = httpx.HTTPTransport(uds=socket_path)
         self._client = httpx.Client(timeout=timeout_s, follow_redirects=False, transport=transport)
 
     def post(self, doc: Mapping[str, Any]) -> Ack:
@@ -119,13 +129,31 @@ class IntentClient:
             r = self._client.post(self._url, json=dict(doc))
         except httpx.HTTPError:
             return Ack(UNKNOWN, "TRANSPORT")
-        if 200 <= r.status_code < 300:
-            return Ack(ACCEPTED)
+        if r.status_code == 200:
+            try:
+                body = r.json()
+            except ValueError:
+                return Ack(UNKNOWN, "BAD_BODY")
+            status = str(body.get("status", "")) if isinstance(body, dict) else ""
+            codes = body.get("codes") if isinstance(body, dict) else None
+            reason = str(codes[0]) if isinstance(codes, list) and codes and _REASON.fullmatch(str(codes[0])) else ""
+            if status in (ACCEPTED, DUPLICATE):
+                return Ack(status)
+            if status == REFUSED:
+                return Ack(REFUSED, reason or "REFUSED")
+            return Ack(UNKNOWN, "BAD_STATUS")
         if r.status_code == 409:
             return Ack(DUPLICATE)
         if 400 <= r.status_code < 500:
             return Ack(REFUSED, _reason(r))
         return Ack(UNKNOWN, f"HTTP_{r.status_code}")
+
+    def heartbeat(self) -> bool:
+        """Tell the gateway this engine is alive; a lost heartbeat cancels the engine's entries there."""
+        try:
+            return self._client.post(self._hb, json={}).status_code == 200
+        except httpx.HTTPError:
+            return False
 
     def close(self) -> None:
         self._client.close()

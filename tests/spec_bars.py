@@ -1,5 +1,6 @@
 # Ported from trading-lab-research@96b66c09 tests/unit/spec_bars.py; changes: module docstring trimmed
 """Synthetic one-minute bar builders for tests. 2024-03-01 is in EST, so 09:30 ET is 14:30 UTC."""
+
 import pandas as pd
 
 DAY = "2024-03-01"

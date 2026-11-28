@@ -1,0 +1,119 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [integration, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Check out the pinned core
+        uses: actions/checkout@v4
+        with:
+          repository: Algorythmos-AI/quantdesk-core
+          path: core
+          token: ${{ secrets.CORE_READ_TOKEN }}
+      - name: Install (hash-locked, core at CORE_SHA)
+        run: |
+          git -C core checkout "$(cat CORE_SHA)"
+          uv venv .venv --python 3.12
+          make bootstrap VENV=$PWD/.venv CORE=core
+      - name: Lint
+        run: make lint VENV=.venv
+      - name: Typecheck (mypy --strict)
+        run: make typecheck VENV=.venv
+      - name: Test (network blocked by tests/conftest.py)
+        run: make test VENV=.venv
+      - name: Contract hash check
+        run: make contracts VENV=.venv
+      - name: No test doubles in shipped source
+        run: make doubles VENV=.venv
+
+  image:
+    name: image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/algorythmos-ai/quantdesk-gap-hunter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Algorythmos-AI/quantdesk-core
+          path: core
+          token: ${{ secrets.CORE_READ_TOKEN }}
+      - run: git -C core checkout "$(cat CORE_SHA)"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-contexts: core=./core
+          load: true
+          tags: quantdesk-gap-hunter:ci
+      - name: Image health check
+        run: docker run --rm quantdesk-gap-hunter:ci health
+      - name: No tests and no test doubles in the image
+        run: |
+          site=$(docker run --rm --entrypoint python quantdesk-gap-hunter:ci -I -c "import quantdesk_gap_hunter, os; print(os.path.dirname(quantdesk_gap_hunter.__file__))")
+          docker run --rm --entrypoint python -v "$PWD/scripts:/chk:ro" quantdesk-gap-hunter:ci -I /chk/check_no_test_doubles.py "$site"
+          if docker run --rm --entrypoint python quantdesk-gap-hunter:ci -I -c "import tests" 2>/dev/null; then
+            echo "a tests package is importable in the image" >&2; exit 1
+          fi
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: quantdesk-gap-hunter:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: SBOM (syft)
+        uses: anchore/sbom-action@v0
+        with:
+          image: quantdesk-gap-hunter:ci
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        if: github.event_name == 'push'
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-contexts: core=./core
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+      - name: Digest in the job summary
+        if: github.event_name == 'push'
+        run: |
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${IMAGE}@${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"

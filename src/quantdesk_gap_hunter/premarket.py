@@ -14,7 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +84,8 @@ class HttpPoolSource:
 
     def prior_closes(self, day: dt.date) -> pd.Series:
         j = _get(self._c, self._path("universe_path"), {"day": day.isoformat()})
-        syms = [str(x) for x in (j.get("symbols") if isinstance(j, dict) else j or [])]
+        raw = j.get("symbols") if isinstance(j, dict) else j
+        syms = [str(x) for x in (raw or [])]
         d = self._daily(syms, day, day, "raw")
         return d.set_index("symbol").c.astype(float) if len(d) else pd.Series(dtype=float)
 
@@ -208,4 +209,3 @@ def run(
 
 
 __all__ = ["POOL_AT", "HttpPoolSource", "run", "save_pool"]
-_ = Callable

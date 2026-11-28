@@ -10,13 +10,14 @@ switched_on: [rotation]        # the rule a session runs; exactly one may be lis
 
 services:                      # HTTP on the qd-engines network; execution may refine the paths
   intents:
-    base_url: http://execution:8080
-    path: /intents
+    base_url: http://execution            # the host part is nominal: the unix socket is the connection
+    socket: /data/intents/gap_hunter.sock
+    path: /v1/intents
     timeout_s: 3.0
-  state:                       # read-only: the snapshot document and the order events of this engine
-    base_url: http://execution:8080
-    snapshot_path: /snapshot
-    events_path: /events
+  state:                       # read-only, through quantdesk-api (signed GETs: an open interface, see README)
+    base_url: http://api:8000
+    snapshot_path: /snapshot/gap_hunter
+    events_path: /orders
     timeout_s: 3.0
   market_data:
     base_url: http://market-data:8081
@@ -28,9 +29,9 @@ services:                      # HTTP on the qd-engines network; execution may r
     timeout_s: 5.0
 
 paths:
-  state_dir: /srv/quantdesk/gap_hunter
-  entries_off_file: /srv/quantdesk/gap_hunter/entries_off
-  catalyst_rules: /etc/quantdesk/gap_hunter/catalyst_rules.yaml   # the owner's phrase list; never committed
+  state_dir: /data/gap_hunter
+  entries_off_file: /data/gap_hunter/entries_off
+  catalyst_rules: /data/gap_hunter/catalyst_rules.yaml   # the owner's phrase list; never committed
 
 session:
   poll_s: 10.0

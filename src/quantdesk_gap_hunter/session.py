@@ -17,7 +17,7 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 import pandas as pd
 from quantdesk_core import ledger
@@ -51,11 +51,10 @@ ARM_LEAD = dt.timedelta(hours=3, minutes=15)
 DATA_DEADLINE_S = 15.0
 CLOCK_MAX_RTT_S = 1.0
 RUNNER_VERSION = "1"
-T = TypeVar("T")
 _pool = cf.ThreadPoolExecutor(max_workers=4, thread_name_prefix="gh-data")
 
 
-def with_deadline(fn: Callable[..., T], *args: Any, deadline_s: float = DATA_DEADLINE_S) -> T:
+def with_deadline[T](fn: Callable[..., T], *args: Any, deadline_s: float = DATA_DEADLINE_S) -> T:
     """Run a data call with a hard deadline. On timeout the caller gets TimeoutError; the loop carries on."""
     return _pool.submit(fn, *args).result(timeout=deadline_s)
 
@@ -287,7 +286,6 @@ class Session:
             if sess is None:
                 self.journal.append("no_session", day=self.day)
                 return EXIT_OK
-            prev = cal.previous_session(self.day)
             nxt = next(
                 d for d in (self.day + dt.timedelta(days=k) for k in range(1, 10)) if cal.session_for(d) is not None
             )
@@ -434,8 +432,8 @@ class Session:
             self.incomplete.append("poll_failing")
         self._repost_pending(day)
         self.flush(day)
-        left = self._unsent()
-        if left:
+        unsent = self._unsent()
+        if unsent:
             self.incomplete.append("intents_unsent")
         if not verified:
             self.incomplete.append("not_flat_or_unverified")
@@ -457,6 +455,9 @@ class Session:
 
     def _poll(self, day: Day, now: dt.datetime, open_dt: dt.datetime) -> None:
         p = self.p
+        hb = getattr(p.sink, "heartbeat", None)
+        if callable(hb):
+            hb()
         view = p.state.read(now)
         self._repost_pending(day)
         syms = day.bar_symbols()

@@ -4,8 +4,9 @@ gateway that fills intents from the bars by the batch engine's rules."""
 from __future__ import annotations
 
 import pytest
+
 from gap_days import pool_row
-from harness import DAY, GAP_POOL, HALF, OPEN, events, journal, new_world, one, run_session, tape_of, write_pool
+from harness import GAP_POOL, HALF, OPEN, events, journal, new_world, one, run_session, tape_of, write_pool
 
 # the 09:31 bar breaks the 09:30 high (the one-minute leg of e2): trigger 5.06, stop 4.94, fill 5.07, first target 5.33
 ORB = [OPEN, (5.03, 5.10, 5.01, 5.08, 80_000)]
@@ -47,7 +48,10 @@ def test_a_day_that_takes_the_first_target_then_leaves_on_the_runner_exit(pooled
     assert moves[0]["stop"] == 5.07 and moves[0]["why"] == "breakeven"
     closed = one(j, "trade_closed")
     assert closed["code"] == "e2" and closed["partial_qty"] == 23 and closed["stop"] == 4.94
-    assert closed["R"] == pytest.approx((closed["exit"] - closed["entry"]) / (closed["entry"] - 4.94)) and closed["R"] > 1.5
+    assert (
+        closed["R"] == pytest.approx((closed["exit"] - closed["entry"]) / (closed["entry"] - 4.94))
+        and closed["R"] > 1.5
+    )
 
 
 EMA_EXIT = (
@@ -72,7 +76,9 @@ def test_the_ema_exit_is_a_collared_limit_and_names_its_reason(pooled):
     assert code == 0 and closed["reason"] == "runner_5m_close_below_ema9" and closed["partial_qty"] == 23
     exits = [d for d in w.intents_of("exit") if d["reason_code"] == "RUNNER_5M_CLOSE_BELOW_EMA9"]
     assert exits and all(d["order"]["type"] == "limit" and d["order"]["limit_price"] < 5.6 for d in exits)
-    assert all(d["order"]["ttl_s"] == 30 and d["protection"] is None for d in exits)  # collared_exit: never a market order
+    assert all(
+        d["order"]["ttl_s"] == 30 and d["protection"] is None for d in exits
+    )  # collared_exit: never a market order
     assert not [d for d in w.docs.values() if d["order"]["type"] == "market"]
 
 
@@ -119,10 +125,16 @@ def test_the_red_to_green_entry_is_repriced_each_minute_and_counts_each_order(po
     j = journal(pooled)
     placed = events(j, "entry_placed")
     assert code == 0
-    assert [(p["code"], p["trigger"], p["stop"]) for p in placed] == [("e2", 5.06, 4.94), ("e4", 5.01, 4.84), ("e4", 5.01, 4.83)]
+    assert [(p["code"], p["trigger"], p["stop"]) for p in placed] == [
+        ("e2", 5.06, 4.94),
+        ("e4", 5.01, 4.84),
+        ("e4", 5.01, 4.83),
+    ]
     assert [p["attempt"] for p in placed] == [1, 2, 3]
     entries = w.intents_of("entry")
-    assert len(entries) == len({d["intent_id"] for d in entries}) == 3  # each its own intent: no replacement is a duplicate
+    assert (
+        len(entries) == len({d["intent_id"] for d in entries}) == 3
+    )  # each its own intent: no replacement is a duplicate
     assert [r["why"] for r in events(j, "entry_cancelled")][:2] == ["expired", "expired"]
     one(j, "trade_closed")
 
@@ -145,7 +157,9 @@ def test_an_entry_intent_is_a_limit_or_stop_limit_with_its_stop_attached_and_a_b
     run_session(pooled, w)
     for d in w.intents_of("entry"):
         assert d["order"]["type"] in ("limit", "stop_limit") and d["protection"] is not None
-        assert d["risk"]["max_loss_usd"] == pytest.approx(d["qty"] * (d["order"]["limit_price"] - d["protection"]["stop_price"]), abs=0.01)
+        assert d["risk"]["max_loss_usd"] == pytest.approx(
+            d["qty"] * (d["order"]["limit_price"] - d["protection"]["stop_price"]), abs=0.01
+        )
         assert d["engine"] == "gap_hunter" and d["asset_class"] == "stock" and d["occ"] is None
 
 
@@ -194,8 +208,12 @@ def test_a_primary_whose_spread_is_too_wide_is_not_ordered(pooled):
 def test_a_quote_older_than_the_limit_blocks_the_entry(pooled):
     tape = tape_of(RUN)
     q = tape.quotes["ABC"]
-    tape.quotes["ABC"] = q[q.t < "2024-03-01 14:30:00+00:00"]  # the last quote is from before the open: ten seconds is long past
+    tape.quotes["ABC"] = q[
+        q.t < "2024-03-01 14:30:00+00:00"
+    ]  # the last quote is from before the open: ten seconds is long past
     w = new_world(tape, sessions=HALF)
     run_session(pooled, w)
     blocked = events(journal(pooled), "signal_blocked")
-    assert blocked and any("quote_age" in r["blockers"] or "no_quote" in r["blockers"] for r in blocked) and w.posts == []
+    assert (
+        blocked and any("quote_age" in r["blockers"] or "no_quote" in r["blockers"] for r in blocked) and w.posts == []
+    )

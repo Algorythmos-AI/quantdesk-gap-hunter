@@ -55,6 +55,7 @@ class Settings:
     switched_on: frozenset[str]
     intents: Service
     intents_path: str
+    intents_socket: str | None
     state: Service
     snapshot_path: str
     events_path: str
@@ -115,6 +116,7 @@ def parse(doc: Mapping[str, Any]) -> Settings:
             switched_on=switched,
             intents=_service(svc["intents"], "intents"),
             intents_path=str(svc["intents"]["path"]),
+            intents_socket=str(svc["intents"]["socket"]) if svc["intents"].get("socket") else None,
             state=_service(svc["state"], "state"),
             snapshot_path=str(svc["state"]["snapshot_path"]),
             events_path=str(svc["state"]["events_path"]),
