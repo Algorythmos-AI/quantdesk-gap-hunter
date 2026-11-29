@@ -80,8 +80,18 @@ def one(rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
     return hits[0]
 
 
-def run_session(root: Path, world: World, day: dt.date = DAY, **over: Any) -> tuple[int, session.Session]:
+def init_state(root: Path) -> None:
+    from quantdesk_gap_hunter.journal import init_files
+
+    init_files(settings_for(root).state_dir, lambda: at(DAY, 4, 0))
+
+
+def run_session(
+    root: Path, world: World, day: dt.date = DAY, init: bool = True, **over: Any
+) -> tuple[int, session.Session]:
     s = settings_for(root, **over)
+    if init and not (s.state_dir / "journal.jsonl").exists():
+        init_state(root)  # the owner's one-time init-journal
     ports = Ports(world, world, world, world, world)
     sess = session.Session(s, ports, day)
     code = sess.run()

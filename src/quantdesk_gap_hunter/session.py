@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from quantdesk_core import ledger
+from quantdesk_core import ledger, sanitise
 from quantdesk_core.clock import ET, Calendar, CalendarError, et
 from quantdesk_core.errors import FailClosedError
 from quantdesk_core.ids import IdError, verify_intent_id
@@ -42,7 +42,7 @@ from quantdesk_gap_hunter.decision import (
     day_stopped,
     session_trial,
 )
-from quantdesk_gap_hunter.journal import Journal
+from quantdesk_gap_hunter.journal import Journal, JournalMissingError, require_files
 from quantdesk_gap_hunter.plan import PlanStore
 from quantdesk_gap_hunter.ports import Clock, IntentSink, MarketData, Pager, StateSource
 from quantdesk_gap_hunter.selection import Pool
@@ -279,6 +279,21 @@ class Session:
 
     def _run(self) -> int:
         s, p = self.s, self.p
+        try:
+            require_files(self.s.state_dir, ("journal.jsonl", "intents.jsonl"))
+        except JournalMissingError as e:
+            name = sanitise.word(str(e), ("journal.jsonl", "intents.jsonl"), "a file")
+            self._page(
+                Page(
+                    "once",
+                    "gh:journal-missing",
+                    "Gap Hunter refused to start: journal_missing",
+                    f"A journal file is missing or empty ({name}). Nothing was sent. "
+                    "Run init-journal only on a first start; otherwise restore the file.",
+                    5,
+                )
+            )
+            return EXIT_REFUSED
         if bad := self.journal.chain_problems():
             self._page(
                 Page(

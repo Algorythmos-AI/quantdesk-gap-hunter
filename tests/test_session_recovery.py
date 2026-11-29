@@ -16,6 +16,7 @@ from harness import (
     PREV,
     SESSIONS,
     events,
+    init_state,
     journal,
     new_world,
     one,
@@ -68,6 +69,7 @@ def test_673_a_crash_while_the_order_rests_in_rank_two_resumes_it_without_a_seco
 def test_673_a_restart_that_finds_the_pick_but_not_the_names_chooses_them_from_the_pool(pooled):
     xyz = [OPEN, (5.03, 5.10, 5.01, 5.08, 80_000), *RUN[2:]]
     w = new_world(tape_of([THIN, *[QUIET] * 100], more={"XYZ": xyz}), start=(9, 31), sessions=HALF)
+    init_state(pooled)
     jr = Journal(pooled / "state" / "journal.jsonl", w.now)
     jr.append("gap_primary", day=DAY, symbol="ABC", rank=1)  # a crash after `gap_primary` and before `gap_names`
     code, _ = run_session(pooled, w, switched_on=frozenset({"rotation"}))
@@ -270,8 +272,8 @@ def test_724_a_flat_check_the_engine_could_not_make_is_not_a_success(pooled):
 
 
 def test_724_a_broken_journal_chain_refuses_to_start(pooled):
+    init_state(pooled)
     jr = pooled / "state" / "journal.jsonl"
-    jr.parent.mkdir(parents=True, exist_ok=True)
     jr.write_text('{"event":"x","prev_sha256":"' + "0" * 64 + '"}\n{"event":"y","prev_sha256":"bad"}\n')
     w = new_world(tape_of(RUN), sessions=HALF)
     code, _ = run_session(pooled, w)
@@ -364,3 +366,34 @@ def test_an_entry_the_gateway_refuses_is_not_placed_and_not_asked_again(pooled):
     assert events(j, "entry_not_placed") and w.docs == {}
     posts = [p for p in w.posts if p["kind"] == "entry"]
     assert len({p["order"]["stop_price"] for p in posts}) == len(posts)  # a refused signal is never sent twice
+
+
+@pytest.mark.parametrize("name", ["journal.jsonl", "intents.jsonl"])
+def test_a_missing_or_empty_journal_file_refuses_to_start_and_is_never_recreated(pooled, name):
+    init_state(pooled)
+    f = pooled / "state" / name
+    f.unlink()
+    w = new_world(tape_of(RUN), sessions=HALF)
+    code, _ = run_session(pooled, w, init=False)
+    assert code == EXIT_REFUSED and not f.exists() and w.posts == []
+    assert any(p[1].startswith("gh:journal-missing") for p in w.pages)
+    f.write_text("")
+    assert (
+        run_session(pooled, new_world(tape_of(RUN), sessions=HALF), init=False)[0] == EXIT_REFUSED
+        and f.read_text() == ""
+    )
+
+
+def test_init_journal_creates_the_files_once_and_refuses_when_any_exists(tmp_path):
+    from quantdesk_gap_hunter.journal import JournalMissingError, init_files
+
+    made = init_files(tmp_path, lambda: at(DAY, 4, 0))
+    assert [p.name for p in made] == ["journal.jsonl", "intents.jsonl", "premarket.jsonl"] and all(
+        p.stat().st_size for p in made
+    )
+    with pytest.raises(JournalMissingError):
+        init_files(tmp_path, lambda: at(DAY, 4, 0))
+    (tmp_path / "premarket.jsonl").unlink()
+    with pytest.raises(JournalMissingError):
+        init_files(tmp_path, lambda: at(DAY, 4, 0))
+    assert not (tmp_path / "premarket.jsonl").exists()

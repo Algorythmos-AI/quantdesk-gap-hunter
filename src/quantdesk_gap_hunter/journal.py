@@ -52,9 +52,7 @@ class Journal:
         if ident:
             rec["idem"] = f"{ident}:{event}"
         try:
-            if not self.path.exists():  # the first run: the journal starts with an init line, never on a later start
-                ledger.create(self.path, {"ts": rec["ts"], "event": "init", "engine": "gap_hunter"})
-            ledger.append(self.path, rec)
+            ledger.append(self.path, rec)  # a missing or empty file is refused: `init-journal` creates it, once
         except ledger.LedgerWriteError:
             self.broken = True
             return False
@@ -62,12 +60,44 @@ class Journal:
 
     def rows(self) -> list[dict[str, Any]]:
         """Every row, after the chain check. Raises LedgerChainError on a broken chain."""
-        if not self.path.exists():
-            return []
-        out = ledger.read(self.path)
+        out = ledger.read(self.path)  # a missing file raises: it never reads as an empty journal
         for r in out:
             r.pop(ledger.CHAIN_KEY, None)
         return out
 
     def chain_problems(self) -> list[str]:
-        return ledger.verify_chain(self.path) if self.path.exists() else []
+        return ledger.verify_chain(self.path) if self.path.exists() else ["journal file missing"]
+
+
+class JournalMissingError(RuntimeError):
+    """A journal or outbox file is missing or empty: the run does not start (a deleted or unmounted file is never
+    silently recreated)."""
+
+
+FILES = ("journal.jsonl", "intents.jsonl", "premarket.jsonl")
+
+
+def init_files(root: Path, clock: Callable[[], dt.datetime]) -> list[Path]:
+    """The one-time `init-journal` step: create each file with its genesis line. Refuses if any already exists."""
+    made = []
+    for name in FILES:
+        path = root / name
+        if path.exists():
+            raise JournalMissingError(f"{name} already exists: nothing was created")
+    for name in FILES:
+        path = root / name
+        ledger.create(path, {"ts": to_utc_iso(clock()), "event": "init", "engine": "gap_hunter"})
+        made.append(path)
+    return made
+
+
+def require_files(root: Path, names: tuple[str, ...]) -> None:
+    """Raise unless each named file exists and is not empty."""
+    for name in names:
+        f = root / name
+        try:
+            ok = f.is_file() and f.stat().st_size > 0
+        except OSError:
+            ok = False
+        if not ok:
+            raise JournalMissingError(name)

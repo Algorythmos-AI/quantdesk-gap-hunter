@@ -24,7 +24,7 @@ from quantdesk_core.errors import FailClosedError
 from quantdesk_gap_hunter.clients import HttpMarketData, _get
 from quantdesk_gap_hunter.config import Settings
 from quantdesk_gap_hunter.decision import Page
-from quantdesk_gap_hunter.journal import Journal
+from quantdesk_gap_hunter.journal import Journal, JournalMissingError, require_files
 from quantdesk_gap_hunter.pool_build import (
     SCAN_FAILURES,
     PoolConfig,
@@ -218,6 +218,16 @@ def run(
     """Build and save the morning pool for `day`. Waits for 09:25 first."""
     day = day or clock.now().astimezone(ET).date()
     journal = Journal(settings.state_dir / "premarket.jsonl", clock.now)
+    try:
+        require_files(settings.state_dir, ("premarket.jsonl",))
+    except JournalMissingError:
+        pager.fire(
+            f"gh:journal-missing:{day}",
+            "Gap Hunter pool job refused to start: journal_missing",
+            "The pool job's journal file is missing or empty. No pool was built. Run init-journal on a first start.",
+            5,
+        )
+        return 2
 
     def page(pg: Page) -> None:
         key = f"{pg.key}:{day.isoformat()}" if pg.op == "once" else pg.key
