@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -138,12 +139,40 @@ def parse(doc: Mapping[str, Any]) -> Settings:
     return s
 
 
-def load(path: Path | None = None) -> Settings:
-    p = path or package_file("gap_hunter.yaml")
+OVERLAY_PATHS = frozenset({"catalyst_rules", "shares_file", "entries_off_file"})
+
+
+def _overlay(doc: dict[str, Any], path: Path) -> dict[str, Any]:
+    """The owner's overlay on the baked config. It may set `decision_record` and the owner's file paths and nothing
+    else: a limit, a service address or a rule cannot be changed from outside the image."""
+    try:
+        over = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as e:
+        raise ConfigError("CONFIG_UNREADABLE", path.name) from e
+    if not isinstance(over, dict):
+        raise ConfigError("CONFIG_INVALID", "overlay is not a mapping")
+    paths = over.get("paths") or {}
+    extra = (set(over) - {"decision_record", "paths"}) | (
+        set(paths) - OVERLAY_PATHS if isinstance(paths, dict) else {"paths"}
+    )
+    if extra:
+        raise ConfigError("CONFIG_OVERLAY_KEY", ",".join(sorted(str(k) for k in extra)))
+    out = {**doc, "paths": {**doc["paths"], **paths}}
+    if "decision_record" in over:
+        out["decision_record"] = over["decision_record"]
+    return out
+
+
+def load(overlay: Path | None = None) -> Settings:
+    """The baked config, with the owner's overlay applied: the file named by `QD_GAP_HUNTER_CONFIG` (or `overlay`)."""
+    p = package_file("gap_hunter.yaml")
     try:
         doc = yaml.safe_load(p.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as e:
         raise ConfigError("CONFIG_UNREADABLE", p.name) from e
     if not isinstance(doc, dict):
         raise ConfigError("CONFIG_INVALID", "not a mapping")
+    named = overlay or (Path(os.environ[CONFIG_ENV]) if os.environ.get(CONFIG_ENV) else None)
+    if named is not None:
+        doc = _overlay(doc, named)
     return parse(doc)

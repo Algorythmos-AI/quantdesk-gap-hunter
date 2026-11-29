@@ -63,3 +63,18 @@ for minute M is taken at M plus 5 s with the newest quote at or before that time
 
 Places an order, holds or reads a key, reads a broker, adopts a position it did not open, runs a shadow or paper path,
 reads a headline into a journal or page, falls back to another feed or a weekday calendar.
+
+## Owner switches, the engine key and half days
+
+- **Config overlay.** The image bakes `config/gap_hunter.yaml`. The owner's file named by `QD_GAP_HUNTER_CONFIG`
+  (mounted, e.g. `/data/gap_hunter/overlay.yaml`) is applied on top and may set only `decision_record` and
+  `paths.{catalyst_rules,shares_file,entries_off_file}`; any other key refuses to start (`CONFIG_OVERLAY_KEY`).
+  Example: `decision_record: QD-DEC-0007` and `paths: {shares_file: /data/gap_hunter/shares_outstanding.json}`. This is
+  how the owner turns entries on: with no record named, the engine places no entry.
+- **One key id.** The engine uses `gap-hunter-1` (`services.execution.key_id`) for execution and for the api's alert
+  relay. The owner registers that id in execution's `qd_engine_keys` and in the api's `scopes.json` with `alerts` plus
+  the ingest scopes.
+- **Half days.** The engine's times are all relative to the calendar's close (no entry in the last 30 minutes, flatten
+  from close-10, market-style exit at close-5, flat check at close-2), so an early close moves them with it. The
+  expiry-day rule (no openings close-90, flat close-75, do-not-exercise close-65 on an early close) belongs to the
+  options engine; this stock engine holds no option and has no expiry rule.

@@ -77,3 +77,27 @@ def test_the_shipped_config_enters_nothing_until_the_owner_names_a_record():
 
     s = config.load()
     assert s.decision_record == "" and not s.record_accepted and s.engine == "gap_hunter"
+
+
+def test_the_owners_overlay_sets_the_record_and_file_paths_and_nothing_else(tmp_path, monkeypatch):
+    import pytest
+
+    from quantdesk_gap_hunter import config
+
+    ov = tmp_path / "overlay.yaml"
+    ov.write_text("decision_record: QD-DEC-0007\npaths:\n  shares_file: /data/x/shares.json\n")
+    monkeypatch.setenv(config.CONFIG_ENV, str(ov))
+    s = config.load()
+    assert s.record_accepted and s.decision_record == "QD-DEC-0007" and str(s.shares_file) == "/data/x/shares.json"
+    assert s.limits.max_qty == 600 and s.exec_key_id == "gap-hunter-1"
+    ov.write_text("risk:\n  max_qty: 100000\n")
+    with pytest.raises(config.ConfigError):
+        config.load()
+    ov.write_text("paths:\n  state_dir: /elsewhere\n")
+    with pytest.raises(config.ConfigError):
+        config.load()
+    ov.write_text("decision_record: later\n")
+    with pytest.raises(config.ConfigError):
+        config.load()
+    monkeypatch.delenv(config.CONFIG_ENV)
+    assert not config.load().record_accepted

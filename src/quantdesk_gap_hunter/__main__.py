@@ -16,7 +16,6 @@ import datetime as dt
 import os
 import sys
 import time
-from pathlib import Path
 
 from quantdesk_core import contracts
 from quantdesk_core.alerts import Alerts, Pager
@@ -63,8 +62,7 @@ class CorePager:
 
 
 def _settings() -> config.Settings:
-    p = os.environ.get(config.CONFIG_ENV)
-    return config.load(Path(p) if p else None)
+    return config.load()  # the baked config plus the overlay named by QD_GAP_HUNTER_CONFIG
 
 
 def cmd_health() -> int:
