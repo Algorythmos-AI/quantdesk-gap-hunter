@@ -23,15 +23,23 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
-      - name: Check out the pinned core
-        uses: actions/checkout@v4
-        with:
-          repository: Algorythmos-AI/quantdesk-core
-          path: core
-          token: ${{ secrets.CORE_READ_TOKEN }}
+      - name: Fetch quantdesk-core at CORE_SHA (token optional)
+        env:
+          QD_CORE_READ_TOKEN: ${{ secrets.QD_CORE_READ_TOKEN }}
+        run: |
+          # Optional token: empty/unset while quantdesk-core is public (plain https, no credential); set once it is private.
+          set -euo pipefail
+          sha="$(tr -d '[:space:]' < CORE_SHA)"
+          auth=()
+          if [ -n "${QD_CORE_READ_TOKEN:-}" ]; then
+            auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$QD_CORE_READ_TOKEN" | base64 | tr -d '\n')")
+          fi
+          rm -rf core
+          git init -q core
+          git -C core "${auth[@]}" fetch -q --depth 1 https://github.com/Algorythmos-AI/quantdesk-core.git "$sha"
+          git -C core checkout -q FETCH_HEAD
       - name: Install (hash-locked, core at CORE_SHA)
         run: |
-          git -C core checkout "$(cat CORE_SHA)"
           uv venv .venv --python 3.12
           make bootstrap VENV=$PWD/.venv CORE=core
       - name: Lint
@@ -57,12 +65,21 @@ jobs:
       IMAGE: ghcr.io/algorythmos-ai/quantdesk-gap-hunter
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: Algorythmos-AI/quantdesk-core
-          path: core
-          token: ${{ secrets.CORE_READ_TOKEN }}
-      - run: git -C core checkout "$(cat CORE_SHA)"
+      - name: Fetch quantdesk-core at CORE_SHA (token optional)
+        env:
+          QD_CORE_READ_TOKEN: ${{ secrets.QD_CORE_READ_TOKEN }}
+        run: |
+          # Optional token: empty/unset while quantdesk-core is public (plain https, no credential); set once it is private.
+          set -euo pipefail
+          sha="$(tr -d '[:space:]' < CORE_SHA)"
+          auth=()
+          if [ -n "${QD_CORE_READ_TOKEN:-}" ]; then
+            auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$QD_CORE_READ_TOKEN" | base64 | tr -d '\n')")
+          fi
+          rm -rf core
+          git init -q core
+          git -C core "${auth[@]}" fetch -q --depth 1 https://github.com/Algorythmos-AI/quantdesk-core.git "$sha"
+          git -C core checkout -q FETCH_HEAD
       - uses: docker/setup-buildx-action@v3
       - name: Build
         uses: docker/build-push-action@v6
