@@ -1,0 +1,8 @@
+-r requirements.in
+hypothesis>=6.112,<7
+mypy>=1.13,<2
+pandas-stubs>=2.2
+pytest>=8.3,<9
+ruff>=0.7,<1
+types-jsonschema>=4.23
+types-pyyaml>=6.0

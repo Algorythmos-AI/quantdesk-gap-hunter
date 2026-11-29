@@ -1,0 +1,55 @@
+# Gap Hunter engine configuration. Numbers marked (S) are the stock desk's section of config/risk.yaml at
+# trading-lab-research@96b66c09, copied as values. Nothing here is a secret: keys live in /run/secrets and belong to
+# the owner. The owner sets `decision_record` only after that record reads ACCEPTED in the registry; until then the
+# engine places no entry and manages exits only.
+engine: gap_hunter
+account_ref: live-main
+decision_record: ""            # QD-DEC-nnnn: the accepted record that lets this engine enter
+budget_usd: 600                # the engine's budget input: it caps the proposal; the gateway sizes on the account
+switched_on: [rotation]        # the rule a session runs; exactly one may be listed (S)
+
+services:                      # HTTP on the qd-engines network; execution may refine the paths
+  execution:                   # execution's engine API: intents, heartbeat, state, intent lookups (HMAC, key qd_publish_key)
+    base_url: http://execution:8000
+    key_id: gap-hunter-1
+    timeout_s: 3.0
+  market_data:
+    base_url: http://market-data:8081
+    quote_path: /quote/{symbol}
+    bars_path: /bars
+    halt_path: /halt/{symbol}
+    calendar_path: /calendar
+    health_path: /health
+    timeout_s: 5.0
+
+paths:
+  state_dir: /data/gap_hunter
+  entries_off_file: /data/gap_hunter/entries_off
+  catalyst_rules: /data/gap_hunter/catalyst_rules.yaml   # the owner's phrase list; never committed
+  shares_file: /data/gap_hunter/shares_outstanding.json  # the owner's {SYMBOL: shares} file (see README)
+  secrets_dir: /run/secrets
+
+session:
+  poll_s: 10.0
+  settle_s: 5.0                # a minute bar is read this long after its minute ended
+  skew_max_s: 2.0
+
+exits:                         # QD-DEC-0001 collared_exit: a market exit is a limit under the bid
+  collar_pct: 0.5              # percent of the reference price
+  collar_min_usd: 0.02
+
+risk:                          # (S)
+  max_qty: 600
+  max_notional: 700
+  max_entries_per_day: 6
+  max_orders_per_day: 60
+  max_quote_age_s: 10
+  stop_rule:
+    cum_r_max_loss: -6.0
+    review_at_trades: 30
+    stop_date: 2027-03-31
+  execution_stops:
+    unprotected_polls: 2
+    stop_slip_r: 0.5
+    stop_slip_min_usd: 0.10
+    stop_slips: 2
