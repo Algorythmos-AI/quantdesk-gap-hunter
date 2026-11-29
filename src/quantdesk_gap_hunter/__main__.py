@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import sys
 import time
 from pathlib import Path
@@ -39,7 +40,15 @@ class CorePager:
     """The core pager (a bounded queue and one thread) behind the engine's two page calls."""
 
     def __init__(self, settings: config.Settings) -> None:
-        self._p = Pager(Alerts.from_secrets(settings.state_dir / "alerts"))
+        # the engines have no egress: pages go to the api's relay (QD_ALERT_RELAY_URL), signed with the publish key
+        url = os.environ.get("QD_ALERT_RELAY_URL", "")
+        if not url:
+            raise config.ConfigError("ALERT_RELAY_NOT_SET", "QD_ALERT_RELAY_URL")
+        self._p = Pager(
+            Alerts.for_relay_from_secrets(
+                settings.state_dir / "alerts", url, settings.exec_key_id, settings.secrets_dir
+            )
+        )
 
     def fire(self, key: str, title: str, message: str, priority: int = 4) -> None:
         self._p.fire(key, title, message, priority)
@@ -52,8 +61,6 @@ class CorePager:
 
 
 def _settings() -> config.Settings:
-    import os
-
     p = os.environ.get(config.CONFIG_ENV)
     return config.load(Path(p) if p else None)
 

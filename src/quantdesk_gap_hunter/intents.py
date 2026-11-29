@@ -23,7 +23,7 @@ import httpx
 from pydantic import SecretStr
 from quantdesk_core import contracts, ids
 from quantdesk_core.clock import to_utc_iso
-from quantdesk_core.ledger import CHAIN_KEY, LedgerWriteError, append, read
+from quantdesk_core.ledger import CHAIN_KEY, LedgerWriteError, append, create, read
 from quantdesk_core.publish import signed_headers
 
 ACCEPTED: Final = "accepted"
@@ -200,6 +200,8 @@ class Outbox:
         self.path = path
 
     def record(self, doc: Mapping[str, Any]) -> None:
+        if not self.path.exists():
+            create(self.path, {"event": "init", "engine": "gap_hunter"})
         append(self.path, {"event": "intent", "doc": dict(doc)})
 
     def settle(self, intent_id: str, ack: Ack, at: dt.datetime) -> None:
@@ -215,6 +217,8 @@ class Outbox:
         )
 
     def rows(self) -> list[dict[str, Any]]:
+        if not self.path.exists():
+            return []
         out = read(self.path)
         for r in out:
             r.pop(CHAIN_KEY, None)

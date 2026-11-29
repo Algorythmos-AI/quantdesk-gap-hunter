@@ -52,6 +52,8 @@ class Journal:
         if ident:
             rec["idem"] = f"{ident}:{event}"
         try:
+            if not self.path.exists():  # the first run: the journal starts with an init line, never on a later start
+                ledger.create(self.path, {"ts": rec["ts"], "event": "init", "engine": "gap_hunter"})
             ledger.append(self.path, rec)
         except ledger.LedgerWriteError:
             self.broken = True
@@ -60,6 +62,8 @@ class Journal:
 
     def rows(self) -> list[dict[str, Any]]:
         """Every row, after the chain check. Raises LedgerChainError on a broken chain."""
+        if not self.path.exists():
+            return []
         out = ledger.read(self.path)
         for r in out:
             r.pop(ledger.CHAIN_KEY, None)

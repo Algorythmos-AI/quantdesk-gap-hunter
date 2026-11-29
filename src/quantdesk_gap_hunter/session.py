@@ -24,7 +24,7 @@ import pandas as pd
 from quantdesk_core import ledger
 from quantdesk_core.clock import ET, Calendar, CalendarError, et
 from quantdesk_core.errors import FailClosedError
-from quantdesk_core.ids import IdError
+from quantdesk_core.ids import IdError, verify_intent_id
 
 from quantdesk_gap_hunter import execution_stops, intents, stop_rule
 from quantdesk_gap_hunter import setups_live as sl
@@ -133,6 +133,11 @@ class Session:
     def _post(self, doc: Mapping[str, Any], day: Day) -> None:
         now = self.p.clock.now()
         is_entry = doc["kind"] == "entry"
+        try:
+            verify_intent_id(doc, session_date=self.day)  # what is posted is what the id says it is, for today
+        except IdError:
+            self.journal.append("intent_not_sent", intent_id=doc.get("intent_id"), why="id_does_not_verify")
+            return
         try:
             self.outbox.record(doc)
         except ledger.LedgerWriteError:
