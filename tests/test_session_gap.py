@@ -238,3 +238,43 @@ def test_a_withdrawn_entry_is_cancelled_at_the_gateway_not_left_to_its_ttl(tmp_p
     assert cancels and all(c["target_intent_id"] in w.docs and "order" not in c for c in cancels)
     assert {w.docs[c["target_intent_id"]]["kind"] for c in cancels} == {"entry"}
     assert [r["why"] for r in events(journal(tmp_path), "entry_cancelled")][-1] == "kill"
+
+
+def test_an_entry_refused_for_a_pause_that_ends_by_itself_does_not_spend_the_signal(tmp_path):
+    from itertools import count
+
+    write_pool(tmp_path, pool_row("ABC", pm_high=5.10), pool_row("XYZ", rvol_pm=3.0))
+    n = count()
+    level = [OPEN, *[(5.02, 5.04, 5.00, 5.02, 30_000)] * 12]  # e1 rests over the 5.10 pre-market high until 10:00
+    w = new_world(tape_of(level), sessions=HALF)
+    w.refusals = lambda doc: "ENTITLEMENT_LOST" if doc["kind"] == "entry" and next(n) < 2 else None
+    run_session(tmp_path, w)
+    refused = events(journal(tmp_path), "entry_not_placed")
+    assert refused and refused[0]["dead"] == ""
+    assert w.intents_of("entry"), "asked again once the pause ended"
+
+
+def test_a_deferred_stop_move_is_not_a_protection_failure_and_not_asked_again(pooled):
+    w = new_world(tape_of(RUN), sessions=HALF)
+    w.refusals = lambda doc: "STOP_MOVE_DEFERRED" if doc["kind"] == "protect" else None
+    run_session(pooled, w)
+    j = journal(pooled)
+    assert events(j, "stop_move_deferred") and not events(j, "protect_failed")
+    stops = [p for p in w.posts if p["kind"] == "protect"]
+    assert len({p["order"]["stop_price"] for p in stops}) == len(stops)
+
+
+def test_a_gateway_pause_that_ends_by_itself_blocks_entries(pooled):
+    w = new_world(tape_of(RUN), sessions=HALF)
+    real = w.read
+
+    def read(now, ids=()):
+        import dataclasses
+
+        return dataclasses.replace(real(now, ids), entries_off=("PAGE_LOST",))
+
+    w.read = read  # type: ignore[method-assign]
+    run_session(pooled, w)
+    assert w.posts == [] and any(
+        "gateway_entries_off:PAGE_LOST" in r["blockers"] for r in events(journal(pooled), "signal_blocked")
+    )

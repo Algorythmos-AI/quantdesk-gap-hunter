@@ -26,6 +26,9 @@ from quantdesk_core.clock import to_utc_iso
 from quantdesk_core.ledger import CHAIN_KEY, LedgerWriteError, append, read
 from quantdesk_core.publish import signed_headers
 
+# Refusals of an exit, flatten or protect that pass: execution runs an identical re-post again.
+PASSING_REFUSALS: Final = frozenset({"BROKER_UNREADABLE", "EXIT_FAILED", "LEASE_STORE_UNREACHABLE", "LEASE_EXPIRED",
+                                     "LEASE_NOT_HELD", "LEASE_MISSING", "LEASE_FENCED"})  # fmt: skip
 ACCEPTED: Final = "accepted"
 REFUSED: Final = "refused"
 UNKNOWN: Final = "unknown"
@@ -147,12 +150,17 @@ class ExecClient:
         except httpx.HTTPError:
             return Ack(UNKNOWN, "TRANSPORT")
         reason = _reason(r)
+        status = _status(r)
         if r.status_code == 202:
             return Ack(ACCEPTED)
         if r.status_code == 200:
-            return Ack(DUPLICATE)
+            return Ack(ACCEPTED, "ALREADY_PROTECTED") if status == "already_protected" else Ack(DUPLICATE)
         if r.status_code == 401:
-            return Ack(UNKNOWN, "UNAUTHENTICATED")  # never dropped: the same document is signed again later
+            return Ack(UNKNOWN, reason)  # UNAUTHENTICATED or REPLAYED: never dropped, signed again at a later second
+        if r.status_code == 503:
+            return Ack(UNKNOWN, reason)  # OUTCOME_UNKNOWN: the same intent is posted again later, never a new one
+        if r.status_code == 422 and doc.get("kind") in ("exit", "flatten", "protect") and reason in PASSING_REFUSALS:
+            return Ack(UNKNOWN, reason)  # a passing reason: the gateway runs an identical re-post again
         if r.status_code in (400, 409, 422):
             return Ack(REFUSED, reason)
         return Ack(UNKNOWN, f"HTTP_{r.status_code}")
@@ -178,6 +186,14 @@ class ExecClient:
 
     def close(self) -> None:
         self._client.close()
+
+
+def _status(r: httpx.Response) -> str:
+    try:
+        body = r.json()
+        return str(body.get("status", "")) if isinstance(body, dict) else ""
+    except ValueError:
+        return ""
 
 
 def _reason(r: httpx.Response) -> str:

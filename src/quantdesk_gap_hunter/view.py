@@ -21,6 +21,7 @@ FILLED: Final = "filled"
 CANCELLED: Final = "cancelled"
 REJECTED: Final = "rejected"
 UNRESOLVED: Final = "unresolved"
+ABSENT: Final = "absent"  # execution could not find the entry; a late fill reopens it
 TERMINAL: Final = frozenset({FILLED, CANCELLED, REJECTED})
 
 
@@ -59,6 +60,7 @@ class EngineView:
     orders: Mapping[tuple[str, str], OrderView] = field(default_factory=dict)
     working_ids: frozenset[str] = frozenset()  # intent ids with a working order at the broker now
     kill_state: int = 0
+    entries_off: tuple[str, ...] = ()  # pauses that end by themselves (ENTITLEMENT_LOST, PAGE_LOST)
     armed: bool = True
     latches: tuple[str, ...] = ()
     ok: bool = True  # False when the read failed: nothing below may be trusted
@@ -170,14 +172,24 @@ def build(
 
 
 _EXEC_LEG: Final = {
-    "filled": FILLED, "canceled": CANCELLED, "expired": CANCELLED, "absent": CANCELLED,
+    "filled": FILLED, "canceled": CANCELLED, "expired": CANCELLED, "absent": ABSENT,
     "rejected": REJECTED, "refused": REJECTED, "unknown": UNRESOLVED, "pending_unresolved": UNRESOLVED,
 }  # fmt: skip
+_KIND_LEG: Final = {"entry": "e", "protect": "p", "exit": "x", "flatten": "f"}
+
+
+def _leg_status(leg: Mapping[str, Any]) -> str:
+    state = str(leg.get("state"))
+    if state == "oto_leg":  # the stop leg the broker names: its own broker status says how it ended
+        bs = str(leg.get("broker_status") or "")
+        return FILLED if bs == "filled" else CANCELLED if bs in BROKER_DONE else WORKING
+    return _EXEC_LEG.get(state, WORKING)
 
 
 def build_exec(state: Mapping[str, Any] | None, intents: Iterable[Mapping[str, Any]], as_of: dt.datetime) -> EngineView:
     """The view from execution's `GET /v1/state/{engine}` and the `GET /v1/intents/{id}` documents of this engine's
-    own intents. A missing state is `ok=False`. Leg states are execution's outbox states (docs/state-machine.md)."""
+    own intents. Each intent lists the legs it caused; an entry also lists its OTO stop leg (no client order id).
+    A missing state is `ok=False`."""
     if not isinstance(state, Mapping):
         return EngineView(as_of=as_of, ok=False)
     positions: dict[str, PositionView] = {}
@@ -191,22 +203,36 @@ def build_exec(state: Mapping[str, Any] | None, intents: Iterable[Mapping[str, A
     orders: dict[tuple[str, str], OrderView] = {}
     for doc in intents:
         iid = str(doc["intent_id"])
-        for leg in doc.get("legs", []):
+        kind = str(doc.get("kind"))
+        legs = doc.get("legs", [])
+        for leg in legs:
             m = _LEG.search(str(leg.get("client_order_id") or ""))
-            letter = m.group(1) if m else ""
+            letter = m.group(1) if m else _KIND_LEG.get(str(leg.get("kind")), "")
             px = leg.get("avg_price")
             orders[(iid, letter)] = OrderView(
-                iid, letter, _EXEC_LEG.get(str(leg.get("state")), WORKING), float(leg.get("filled_qty") or 0.0),
+                iid, letter, _leg_status(leg), float(leg.get("filled_qty") or 0.0),
                 float(px) if isinstance(px, int | float) and px > 0 else None, str(leg.get("state")), None,
             )  # fmt: skip
+        if not legs:  # sent nothing (yet): the answer it got, or "working"/"done" for a non-entry kind
+            st = str(doc.get("state"))
+            status = (
+                REJECTED if doc.get("status") == "refused" else (CANCELLED if st in ("done", "aborted") else WORKING)
+            )
+            if kind != "entry" or status != WORKING:
+                orders[(iid, _KIND_LEG.get(kind, ""))] = OrderView(
+                    iid, _KIND_LEG.get(kind, ""), status, 0.0, None, st, None
+                )
     kill = state.get("kill_state")
-    kill_state = 1 if state.get("kill_unreadable") else (int(kill) if isinstance(kill, int) else 0)
+    kill_state = (
+        1 if state.get("kill_unreadable") else (kill if isinstance(kill, int) and not isinstance(kill, bool) else 0)
+    )
     return EngineView(
         as_of=as_of,
         positions=positions,
         orders=orders,
         working_ids=frozenset(),
         kill_state=kill_state,
+        entries_off=tuple(str(x) for x in state.get("entries_off_codes", [])),
         armed=bool(state.get("armed", False)),
         latches=tuple(str(x) for x in state.get("disarmed_codes", [])),
         ok=True,

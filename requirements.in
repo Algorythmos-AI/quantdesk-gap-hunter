@@ -5,4 +5,4 @@ jsonschema>=4.23,<5
 numpy>=2.1,<3
 pandas>=2.2,<4
 pyyaml>=6.0.2,<7
-quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@20e56707ae8709ff3baa75767f5d7a3b1840b180
+quantdesk-core @ git+https://github.com/Algorythmos-AI/quantdesk-core.git@bf506f010a17df7ca694f7f5625f42f531729a32

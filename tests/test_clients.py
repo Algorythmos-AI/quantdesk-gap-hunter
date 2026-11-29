@@ -71,7 +71,9 @@ def exec_client(handler, clock=lambda: 1_764_000_000.0):
         (409, {"status": "refused", "codes": ["DUPLICATE_TERMS_DIFFER"]}, "refused", "DUPLICATE_TERMS_DIFFER"),
         (400, {"status": "refused", "codes": ["INTENT_INVALID"]}, "refused", "INTENT_INVALID"),
         (401, {"status": "refused", "codes": ["UNAUTHENTICATED"]}, "unknown", "UNAUTHENTICATED"),
-        (503, {}, "unknown", "HTTP_503"),
+        (503, {"status": "unknown", "codes": ["OUTCOME_UNKNOWN"]}, "unknown", "OUTCOME_UNKNOWN"),
+        (401, {"status": "refused", "codes": ["REPLAYED"]}, "unknown", "REPLAYED"),
+        (500, {}, "unknown", "HTTP_500"),
     ],
 )
 def test_the_exec_client_reads_the_gateways_status_codes(status, body, outcome, reason):
@@ -116,15 +118,18 @@ def test_a_cancel_intent_names_its_target_and_carries_no_order():
     assert doc["kind"] == "cancel" and "order" not in doc and "qty" not in doc and "protection" not in doc
 
 
+IID = "qd-gap_hunter-20240301-0123456789abcdef"
+XID = "qd-gap_hunter-20240301-fedcba9876543210"
 STATE = {
     "schema": "quantdesk-execution/engine_state@1",
     "armed": True,
-    "kill_state": None,
+    "kill_state": 0,
     "kill_unreadable": False,
     "disarmed_codes": [],
+    "entries_off_codes": [],
     "positions": [
         {
-            "intent_id": "qd-gap_hunter-20240301-0123456789abcdef",
+            "intent_id": IID,
             "asset_class": "stock",
             "symbol": "ABC",
             "occ": None,
@@ -132,28 +137,64 @@ STATE = {
             "avg_price": 5.07,
             "stop_price": 4.94,
             "protected_at_broker": True,
-            "stop_order_ids": ["b-1"],
+            "stop_order_ids": ["b-00002"],
         }
     ],
 }
-IID = "qd-gap_hunter-20240301-0123456789abcdef"
 LOOKUP = {
     "intent_id": IID,
     "kind": "entry",
+    "status": "accepted",
+    "codes": [],
     "state": "open",
     "filled_qty": 10,
     "avg_entry": 5.07,
     "held": 10,
+    "stop_order_id": "b-00002",
     "legs": [
         {
             "client_order_id": IID + "-e0",
+            "broker_order_id": "b-00001",
             "kind": "entry",
             "state": "filled",
+            "broker_status": "filled",
             "qty": 10,
             "filled_qty": 10,
             "avg_price": 5.07,
         },
-        {"client_order_id": None, "kind": "protect", "state": "working", "qty": 10, "filled_qty": 0, "avg_price": None},
+        {
+            "client_order_id": None,
+            "broker_order_id": "b-00002",
+            "kind": "protect",
+            "state": "oto_leg",
+            "broker_status": "new",
+            "qty": 10,
+            "filled_qty": 0,
+            "avg_price": None,
+        },
+    ],
+}
+EXIT_DOC = {
+    "intent_id": XID,
+    "kind": "exit",
+    "status": "accepted",
+    "codes": [],
+    "state": "done",
+    "filled_qty": 10,
+    "avg_entry": None,
+    "held": 0,
+    "stop_order_id": None,
+    "legs": [
+        {
+            "client_order_id": XID + "-x0",
+            "broker_order_id": "b-00003",
+            "kind": "exit",
+            "state": "filled",
+            "broker_status": "filled",
+            "qty": 10,
+            "filled_qty": 10,
+            "avg_price": 5.4,
+        }
     ],
 }
 
@@ -174,6 +215,7 @@ def test_the_state_read_builds_the_view_from_execution_state_and_intent_lookups(
         and v.order(IID, "e").avg_price == 5.07
     )
     assert v.kill_state == 0 and v.armed
+    assert v.order(IID, "p").status == "working"  # the OTO stop leg: no client order id, state oto_leg
 
 
 def test_a_state_that_cannot_be_read_is_not_ok_and_unreadable_kill_is_kill_1():
@@ -298,3 +340,58 @@ def test_the_pool_source_filters_exchange_and_tradable_and_reads_shares_from_the
     gone = HttpPoolSource(dataclasses.replace(s, shares_file=tmp_path / "none.json"), mdc)
     with pytest.raises(SourceUnavailable):
         gone.shares_outstanding("AAA", NOW.date())
+
+
+def test_exit_legs_are_filed_under_their_own_intent_and_a_sold_position_closes_the_plan():
+    from quantdesk_gap_hunter.view import build_exec
+
+    v = build_exec({**STATE, "positions": []}, [LOOKUP, EXIT_DOC], NOW)
+    assert v.order(XID, "x").status == "filled" and v.order(XID, "x").avg_price == 5.4
+
+
+def test_an_absent_entry_is_not_cancelled_and_is_never_cached_and_a_refused_intent_is_rejected():
+    from quantdesk_gap_hunter.view import ABSENT, REJECTED, build_exec
+
+    absent = {
+        **LOOKUP,
+        "state": "absent",
+        "filled_qty": 0,
+        "legs": [{**LOOKUP["legs"][0], "state": "absent", "filled_qty": 0, "avg_price": None}],
+    }
+    refused = {
+        "intent_id": XID,
+        "kind": "exit",
+        "status": "refused",
+        "codes": ["NO_TRADE"],
+        "state": "done",
+        "legs": [],
+    }
+    v = build_exec(STATE, [absent, refused], NOW)
+    assert v.order(IID, "e").status == ABSENT and v.order(XID, "x").status == REJECTED
+    n = []
+    st = HttpState(
+        settings_for(__import__("pathlib").Path("/tmp")),
+        exec_client(lambda r: (n.append(1), httpx.Response(200, json=STATE if "state" in r.url.path else absent))[1]),
+    )
+    st.read(NOW, [IID])
+    st.read(NOW, [IID])
+    assert n.count(1) == 4  # the state and the absent intent, both polls: not cached
+
+
+def test_entries_off_codes_and_the_kill_state_int_reach_the_view():
+    from quantdesk_gap_hunter.view import build_exec
+
+    v = build_exec({**STATE, "entries_off_codes": ["ENTITLEMENT_LOST"], "kill_state": 2}, [], NOW)
+    assert v.entries_off == ("ENTITLEMENT_LOST",) and v.kill_state == 2
+
+
+def test_already_protected_is_accepted_and_a_passing_exit_refusal_is_run_again_not_dropped():
+    c = exec_client(
+        lambda r: httpx.Response(200, json={"status": "already_protected", "codes": [], "stop_price": 4.94})
+    )
+    assert c.post({"kind": "protect"}).took
+    c = exec_client(lambda r: httpx.Response(422, json={"status": "refused", "codes": ["BROKER_UNREADABLE"]}))
+    assert c.post({"kind": "exit"}).outcome == "unknown" and c.post({"kind": "entry"}).outcome == "refused"
+    c = exec_client(lambda r: httpx.Response(422, json={"status": "refused", "codes": ["STOP_MOVE_DEFERRED"]}))
+    ack = c.post({"kind": "protect"})
+    assert ack.outcome == "refused" and ack.reason == "STOP_MOVE_DEFERRED"  # settled: never re-posted

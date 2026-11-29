@@ -162,12 +162,9 @@ class HttpState:
                     continue  # unknown to the gateway (not yet sent, or lost): no order is invented for it
                 doc = got
                 legs = doc.get("legs", [])
-                if (
-                    legs
-                    and all(str(leg.get("state")) in _TERMINAL_LEGS for leg in legs)
-                    and doc.get("state") in ("closed", "aborted", "received", "sent", "absent")
-                ):
-                    self._done[iid] = doc
+                settled = doc.get("state") in ("closed", "aborted", "done") or doc.get("status") == "refused"
+                if settled and all(_leg_done(leg) for leg in legs):
+                    self._done[iid] = doc  # an `absent` entry is never cached: a late fill reopens it
             docs.append(doc)
         return viewmod.build_exec(state, docs, now)
 
@@ -175,4 +172,12 @@ class HttpState:
         self._c.close()
 
 
-_TERMINAL_LEGS = frozenset({"filled", "canceled", "expired", "rejected", "refused"})
+def _leg_done(leg: Mapping[str, Any]) -> bool:
+    if str(leg.get("state")) == "oto_leg":
+        return str(leg.get("broker_status")) in viewmod.BROKER_DONE or str(leg.get("broker_status")) == "filled"
+    return str(leg.get("state")) in _TERMINAL_LEGS
+
+
+_TERMINAL_LEGS = frozenset(
+    {"filled", "canceled", "expired", "rejected", "refused"}
+)  # not "absent": a late fill reopens it

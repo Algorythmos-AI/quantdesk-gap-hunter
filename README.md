@@ -38,6 +38,17 @@ Every ported file starts with `# Ported from trading-lab-research@96b66c09 <path
   `GET /v1/intents/{id}` for positions, fills and the "protected at broker" flag. Execution is all the engine needs to
   trade; quantdesk-api is not read. An intent is persisted in `intents.jsonl` before it is posted; an unanswered one is
   posted again byte for byte while its own `ttl_s` lasts.
+- **Answers handled** (execution `docs/engine-api.md`): 202 accepted; 200 `duplicate` or `already_protected`; 503
+  `OUTCOME_UNKNOWN` and 401 `REPLAYED`/`UNAUTHENTICATED` are re-posted (the same document, re-signed at a later
+  second; never a new entry for the same idea); 422 is final, except an exit, flatten or protect refused with
+  `BROKER_UNREADABLE`, `EXIT_FAILED` or `LEASE_*`, which is re-run on re-post. An entry refused with `OUTCOME_UNKNOWN`,
+  `ENTITLEMENT_LOST` or `PAGE_LOST` does not spend the signal. `STOP_MOVE_DEFERRED` is never re-posted. An exit accepted
+  with `"flat": false` is not resent wider: the engine reads the intent (state `working`) and waits.
+- **State**: `GET /v1/state/gap_hunter` (`kill_state` int, `entries_off_codes` block entries while non-empty) and
+  `GET /v1/intents/{id}` (each intent lists only the legs it caused; an entry also lists its OTO stop leg, state
+  `oto_leg`; an `absent` entry is not read as cancelled and is never cached, since a late fill reopens it: if one fills
+  after the engine gave up, the position is "unknown" and entries go off).
+- **core pin**: `v0.1.0` is the pinned sha `bf506f0`.
 - **withdrawing an entry**: a `kind: cancel` intent naming `target_intent_id`; the entry's short `ttl_s` stays as the
   backstop.
 - **market-data** (`docs/api.md` there): `/quote/{symbol}` (only `usable: true` is a quote), `/bars?symbols=` (answer must

@@ -51,6 +51,10 @@ ENTRY_CUTOFF_MIN = 30  # no new entry in the last half hour before the close
 GAP_ENTRY_ORDERS_MAX = 40  # entry orders a day; the rest of max_orders_per_day is left to the exits
 STOP_MOVE_TRIES = 3  # a stop the gateway will not take at one price is not asked for a fourth time
 QUOTE_OUTAGE_PAGE_S = 120
+# Entry refusals that pass by themselves: the signal is not spent (the key is not dead) and may be asked again.
+TRANSIENT_ENTRY_REFUSALS = frozenset(
+    {"OUTCOME_UNKNOWN", "ENTITLEMENT_LOST", "PAGE_LOST", "BROKER_VIEW_STALE", "RECONCILE_UNCLEAN", "SEND_FAILED"}
+)
 LOOP_ERROR_PAGE_POLLS = 3
 UNPROTECTED_RESTOP_POLLS = 2  # polls in a row with no resting stop before the engine asks for one again
 EXIT_TTL_S = 30
@@ -498,6 +502,7 @@ class Day:
             out.append("journal_not_written")
         if not self._view.ok:
             out.append("state_unread")
+        out += [f"gateway_entries_off:{c}" for c in self._view.entries_off]
         if sum(1 for p in [self.plan, *self.held] if p is not None and p.active) >= MAX_OPEN_POSITIONS:
             out.append("exposure_exists")
         return out
@@ -953,12 +958,13 @@ class Day:
                 symbol=p.symbol,
                 state="aborted",
                 detail=ack.reason,
-                dead=self.gap_rested,
+                dead="" if ack.reason in TRANSIENT_ENTRY_REFUSALS else self.gap_rested,
             )
             if p.state == "entry_working" and p.filled_qty == 0:
                 p.state = "aborted"
                 self.save(p)
-                self.gap_dead.add(self.gap_rested)
+                if ack.reason not in TRANSIENT_ENTRY_REFUSALS:  # a pause that ends by itself does not spend the signal
+                    self.gap_dead.add(self.gap_rested)
                 self.bump("not_placed")
                 if self.plan is p:
                     self.plan, self.staged, self.gap_rested = None, None, ""
@@ -966,6 +972,15 @@ class Day:
             self.log(
                 "cancel_refused", trade_id=p.trade_id, symbol=p.symbol, reason=ack.reason
             )  # its ttl_s still ends it
+        elif role == "stop" and ack.reason in ("STOP_MOVE_DEFERRED", "STOP_NOT_RAISED"):
+            # the gateway remembers the higher level and rests it once the old stop's cancel is confirmed; never re-post
+            want = p.protect_prices.get(iid)
+            if want is not None and want > p.stop:
+                if p.stop0 is None:
+                    p.stop0 = p.stop
+                p.stop = want
+                self.save(p)
+            self.log("stop_move_deferred", trade_id=p.trade_id, symbol=p.symbol, code=p.code, stop=want, why=ack.reason)
         elif role == "stop":
             self.protect_failed[p.trade_id] = ack.reason or "REFUSED"
             want = p.protect_prices.get(iid)
