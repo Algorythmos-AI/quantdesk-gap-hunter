@@ -137,3 +137,21 @@ def test_settings_are_not_mutated():
     GapHunterDecider(s).decide(inputs(TURN))
     assert dataclasses.is_dataclass(s) and s == config.load()
     assert dt.date(2024, 3, 1) == DAY
+
+
+def test_a_plan_whose_numbers_are_decimal_decides_like_the_float_plan():
+    """The research loader parses plan.json with Decimal numbers (docs/replay-inputs.md); the pool rows and the
+    pre-market bars then reach pandas as Decimal objects. The trace must not change, and nothing may raise."""
+    import json
+
+    from quantdesk_gap_hunter.selection import Pool
+
+    rows = [OPEN, *ORB[1:], *RUN[2:]]
+    plain = inputs(rows)
+    decimal = inputs(rows)
+    decimal.plan = json.loads(json.dumps(plain.plan, default=str), parse_float=Decimal)
+    assert isinstance(decimal.plan["pool"]["rows"][0]["price_0925"], Decimal)
+    assert GapHunterDecider().decide(decimal) == GapHunterDecider().decide(plain)
+    pool = Pool.from_plan(decimal.plan)
+    assert pool.frame().dtypes["price_0925"].kind == "f"
+    assert not any(isinstance(v, Decimal) for v in pool.funnel.get("weights", {}).values())
