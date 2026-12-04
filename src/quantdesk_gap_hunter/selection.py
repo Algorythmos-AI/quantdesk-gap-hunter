@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 import pandas as pd
@@ -29,19 +30,33 @@ class Pool:
 
     @staticmethod
     def from_plan(plan: Mapping[str, Any]) -> Pool:
+        """The pool, its pre-market bars and the funnel as the plan carries them. The replay loader parses plan.json
+        with Decimal numbers; the funnel's weights and the rows are multiplied by floats in the rule, so every
+        Decimal becomes a float here, at the one place the plan's numbers enter."""
         raw = plan.get("pool")
         if not isinstance(raw, Mapping):
             return Pool(None)
         d = raw.get("day")
         return Pool(
             dt.date.fromisoformat(str(d)) if d else None,
-            tuple(raw.get("rows") or ()),
-            {str(k): tuple(v) for k, v in (raw.get("pm_bars") or {}).items()},
-            plan.get("funnel") or {},
+            tuple(_floats(r) for r in raw.get("rows") or ()),
+            {str(k): tuple(_floats(b) for b in v) for k, v in (raw.get("pm_bars") or {}).items()},
+            _floats(plan.get("funnel") or {}),
         )
 
     def frame(self) -> pd.DataFrame:
         return pd.DataFrame(list(self.rows))
+
+
+def _floats(x: Any) -> Any:
+    """`x` with every Decimal, at any depth, as a float; other values as they are."""
+    if isinstance(x, Decimal):
+        return float(x)
+    if isinstance(x, Mapping):
+        return {k: _floats(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_floats(v) for v in x]
+    return x
 
 
 def _pm_frame(bars: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
