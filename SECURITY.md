@@ -12,8 +12,9 @@ public issue and do not put details in a commit message.
 - Secrets are read only from files under `/run/secrets/` (compose file secrets). No environment variable or dotenv
   file is ever read for one, and no secret is printed, logged or returned except as a `SecretStr`.
 - Account numbers come from the owner's config file, never from code. Tests use made-up numbers.
-- Pages (ntfy, healthchecks.io) go through a scrubber that removes symbols, prices, amounts, URLs and account-like
-  tokens, because the ntfy topic is readable by anyone who knows it.
+- Pages (Telegram, healthchecks.io) go through a scrubber that removes symbols, prices, amounts, URLs and account-like
+  tokens, because a page leaves our hosts: Telegram keeps it on its servers and shows it on a locked phone. This engine
+  has no egress and holds no Telegram token; it pages through the api's relay.
 - HTTP clients refuse redirects and plain `http`.
 - gitleaks runs in pre-commit; CI scans the image with Trivy and writes an SBOM.
 
