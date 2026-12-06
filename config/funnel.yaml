@@ -1,0 +1,32 @@
+# Ported from trading-lab-research@96b66c09 config/generated/ranking_warrior.yaml (the funnel numbers only); changes: numbers copied, no prose
+subscores:
+  catalyst:
+    breaking_news: 0.8
+    clinical_study_results: 1.0
+    earnings_release: 0.9
+    fda_approval: 1.0
+    price_target_upgrade: 0.5
+  former_runner:
+    kind: binary
+  gap:
+    kind: log_saturating
+    saturates_at_pct: 50.0
+  low_float:
+    tiers:
+    - - 10000000
+      - 1.0
+    - - 20000000
+      - 0.8
+    - - 50000000
+      - 0.5
+  rvol:
+    cap_at: 10.0
+    kind: log10_capped
+tier1_max: 20
+tier2_max: 4
+weights:
+  catalyst: 0.15
+  former_runner: 0.15
+  gap: 0.25
+  low_float: 0.2
+  rvol: 0.25

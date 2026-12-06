@@ -1,0 +1,15 @@
+jobs:
+  - name: gap-hunter-premarket
+    calendar: "Mon..Fri 07:30"
+    project: gap-hunter
+    service: job
+    timeout_s: 9000
+    memory_max: 1G
+    args: ["premarket"]
+  - name: gap-hunter-session
+    calendar: "Mon..Fri 08:30"
+    project: gap-hunter
+    service: job
+    timeout_s: 30600
+    memory_max: 1G
+    args: ["session"]
