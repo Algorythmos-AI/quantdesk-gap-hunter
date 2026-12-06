@@ -79,10 +79,10 @@ for minute M is taken at M plus 5 s with the newest quote at or before that time
 
 `integration` is the default branch: branch from `origin/integration`, open the PR into `integration`, let the `ci`
 checks (`test`, `image`) pass, squash-merge. `main` is the release branch: it takes only a release PR from
-`integration`, merged by the owner with a merge commit, never squashed. No release has been cut yet (`main` holds the
-initial README stub), and none is due while the engine is parked. Once deployed, the host would run the image by digest
-from the integration `ci` run, so `main` does not change what runs; the first release waits on the `qd-deploy-notify`
-decision in quantdesk-infra (it compares the host against the `:main` tag).
+`integration`, merged by the owner with a merge commit, never squashed. The first release PR (#6, 2026-12-06) was merged
+as `b140b09` with the engine still parked: the host has not deployed it. Once deployed, the host runs the image by
+digest, so `main` does not change what runs until the owner's `qd-deploy`; quantdesk-infra's `qd-deploy-notify`
+compares the host against the `:main` tag.
 
 ## Never
 
