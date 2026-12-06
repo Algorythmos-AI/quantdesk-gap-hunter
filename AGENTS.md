@@ -31,6 +31,8 @@ Agents never see a key, reach the host or the cloud project, arm trading, or pla
 6. **Branches.** Branch from `origin/integration`, open the PR into `integration`, only when `make ci` passes and
    your own review found nothing. The owner merges. Two independent reviews (one adversarial, live-money focused)
    for every change here.
+   `main` is the release branch: it takes only a release PR from `integration`, merged by the owner with a merge
+   commit, never squashed. No release is due while the engine is parked (README "Status").
 7. **Contracts are the source of truth.** A schema change updates `contracts/contracts.lock.json` in the same commit
    (`make contracts-write`); consumers fail CI on drift.
 8. **Fail closed.** A check that cannot prove it is safe raises a `FailClosedError` with reason codes. Never add a

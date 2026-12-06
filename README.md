@@ -3,6 +3,11 @@
 The Gap Hunter stock engine of QuantDesk: decision logic only. It reads market-data, reads its own state from the
 gateway, and emits order intents. It never places an order, holds no key, and has no shadow, paper or dry-run mode.
 
+**Status: parked, not deployed (Options Clone goes live first).** The two jobs below do not run anywhere: `jobs.yaml`
+is vendored to quantdesk-infra as `jobs/parked/gap-hunter.yaml`, where it stays until the owner un-parks the engine.
+The core pin (`bf506f0`, v0.1.0) is bumped to v0.2.0 before un-parking. Even when deployed, the engine makes no entry
+until the owner names an accepted record in `decision_record` (empty by default).
+
 ## What runs
 
 | Job (`jobs.yaml`) | Time (New York) | What |
@@ -69,6 +74,15 @@ lives one minute (`ttl_s`) and is carried on by new short intents while the orde
 
 `quantdesk_gap_hunter.decider:factory` is the golden-replay decider (`docs/replay-plan.md`). Quote rule: the decision
 for minute M is taken at M plus 5 s with the newest quote at or before that time.
+
+## Branches and releases
+
+`integration` is the default branch: branch from `origin/integration`, open the PR into `integration`, let the `ci`
+checks (`test`, `image`) pass, squash-merge. `main` is the release branch: it takes only a release PR from
+`integration`, merged by the owner with a merge commit, never squashed. No release has been cut yet (`main` holds the
+initial README stub), and none is due while the engine is parked. Once deployed, the host would run the image by digest
+from the integration `ci` run, so `main` does not change what runs; the first release waits on the `qd-deploy-notify`
+decision in quantdesk-infra (it compares the host against the `:main` tag).
 
 ## Never
 
